@@ -1,7 +1,7 @@
 // FT8 / FT4 decoding off the page's main thread: one slot (12 kS/s) per message, results back.
 // The hash book (calls heard in full, to name <...> calls) lives as long as the worker.
 'use strict';
-importScripts('ft8.js?v=8fa7e81', 'ft4.js?v=8fa7e81');
+importScripts('ft8.js?v=9092c11', 'ft4.js?v=9092c11');
 const hashes = new FT8.HashBook();
 onmessage = e => {
   const { slot, mode, audio, opt } = e.data;

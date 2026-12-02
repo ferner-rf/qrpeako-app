@@ -460,10 +460,10 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
   <button id="mmute">Mute</button>
   <button id="mptt" class="ptt" aria-pressed="false">PTT</button>
 </div>
-<script src="ft8.js?v=8fa7e81"></script>
-<script src="ft4.js?v=8fa7e81"></script>
-<script src="wspr.js?v=8fa7e81"></script>
-<script src="cw.js?v=8fa7e81"></script>
+<script src="ft8.js?v=9092c11"></script>
+<script src="ft4.js?v=9092c11"></script>
+<script src="wspr.js?v=9092c11"></script>
+<script src="cw.js?v=9092c11"></script>
 <script>
 'use strict';
 // ---------------------------------------------------------------- protocol (docs/usb-protocol.md)
@@ -1376,7 +1376,7 @@ function ft8Tick() {
   }
   if (have < m.need) { $('ft8st').textContent = `slot ${hms(slot)}: only ${(have / 12000).toFixed(1)} s of audio, not decoded`; return; }
   if (!F.worker) {
-    F.worker = new Worker('ft8worker.js?v=8fa7e81');
+    F.worker = new Worker('ft8worker.js?v=9092c11');
     F.worker.onmessage = e => ft8Result(e.data);
     F.worker.onerror = e => { F.busy = false; log('FT8 worker: ' + e.message); };
   }
@@ -2415,7 +2415,7 @@ function wsprTick() {
       if (have < 100 * 12000) $('wsprst').textContent = `period ${hm(period)}: only ${(have / 12000).toFixed(0)} s of audio, not decoded`;
       else {
         if (!WS.worker) {
-          WS.worker = new Worker('wsprworker.js?v=8fa7e81');
+          WS.worker = new Worker('wsprworker.js?v=9092c11');
           WS.worker.onmessage = e => wsprResult(e.data);
           WS.worker.onerror = e => { WS.busy = false; log('WSPR worker: ' + e.message); };
         }
