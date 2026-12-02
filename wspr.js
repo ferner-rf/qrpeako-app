@@ -1,4 +1,4 @@
-// WSPR for the qrpeako app: message packing, convolutional code (K = 32, rate 1/2), interleaving, sync,
+// WSPR for the QRPeako app: message packing, convolutional code (K = 32, rate 1/2), interleaving, sync,
 // 4-FSK waveform. Own code after the protocol definition in docs/wspr-protocol.md (G4JNT, "The WSPR
 // Coding Process", 2009). Plain script: a global WSPR in the page or a worker, module.exports in Node.
 (function (root) {

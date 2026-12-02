@@ -1,4 +1,4 @@
-// FT8 for the qrpeako app: message packing, CRC, LDPC encoding, channel symbols and the GFSK waveform.
+// FT8 for the QRPeako app: message packing, CRC, LDPC encoding, channel symbols and the GFSK waveform.
 // Own code after the protocol definition in docs/ft8-protocol.md (QEX July/August 2020 and the
 // authors' public-domain reference files in docs/ft8/qex-public, from which the two tables below are
 // generated). Plain script: a global FT8 in the page or a worker (importScripts), module.exports in Node.

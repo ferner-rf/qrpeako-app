@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>qrpeako</title>
-<meta name="description" content="Spectrum, waterfall, tuning, RX audio and PTT for the qrpeako transceiver over WebUSB">
+<title>QRPeako</title>
+<meta name="description" content="Spectrum, waterfall, tuning, RX audio and PTT for the QRPeako transceiver over WebUSB">
 <style>
 :root {
   --bg: #f4f5f7; --panel: #ffffff; --text: #1b1f24; --muted: #5d6673; --line: #d7dbe1;
@@ -198,7 +198,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 </head>
 <body>
 <header>
-  <h1>qrpeako</h1>
+  <h1>QRPeako</h1>
   <button id="connect" class="primary">Connect</button>
   <button id="demo">Demo</button>
   <span id="st-conn" class="chip">not connected</span>
@@ -214,7 +214,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
 </header>
 <main>
   <section class="view">
-    <div class="offline-banner" id="offline" role="status"><span style="flex:1">No board connected: plug in the qrpeako and press Connect (or try the Demo).</span><button id="connect2" class="primary">Connect</button><button id="demo2">Demo</button></div>
+    <div class="offline-banner" id="offline" role="status"><span style="flex:1">No board connected: plug in the QRPeako and press Connect (or try the Demo).</span><button id="connect2" class="primary">Connect</button><button id="demo2">Demo</button></div>
     <div class="controls needlink">
       <div class="group">
         <button id="fdown" class="stepbtn" aria-label="One step down" title="One step down (hold: repeat)">−</button>
@@ -460,10 +460,10 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
   <button id="mmute">Mute</button>
   <button id="mptt" class="ptt" aria-pressed="false">PTT</button>
 </div>
-<script src="ft8.js?v=90da4da"></script>
-<script src="ft4.js?v=90da4da"></script>
-<script src="wspr.js?v=90da4da"></script>
-<script src="cw.js?v=90da4da"></script>
+<script src="ft8.js?v=8fa7e81"></script>
+<script src="ft4.js?v=8fa7e81"></script>
+<script src="wspr.js?v=8fa7e81"></script>
+<script src="cw.js?v=8fa7e81"></script>
 <script>
 'use strict';
 // ---------------------------------------------------------------- protocol (docs/usb-protocol.md)
@@ -593,7 +593,7 @@ async function connectUsb(given) {
       close: async () => { open = false; try { await dev.close(); } catch (e) {} },
     };
     const prof = dev.configuration.interfaces.some(i => i.alternates.some(a => a.interfaceClass === 0x01)) ? 'headset' : 'app';
-    setConn(`${dev.productName || 'qrpeako'} connected`, 'ok', `${dev.productName || 'qrpeako'} ${dev.serialNumber || ''}, USB profile ${prof}`);
+    setConn(`${dev.productName || 'QRPeako'} connected`, 'ok', `${dev.productName || 'QRPeako'} ${dev.serialNumber || ''}, USB profile ${prof}`);
     (async () => {
       while (open) {
         try {
@@ -1376,7 +1376,7 @@ function ft8Tick() {
   }
   if (have < m.need) { $('ft8st').textContent = `slot ${hms(slot)}: only ${(have / 12000).toFixed(1)} s of audio, not decoded`; return; }
   if (!F.worker) {
-    F.worker = new Worker('ft8worker.js?v=90da4da');
+    F.worker = new Worker('ft8worker.js?v=8fa7e81');
     F.worker.onmessage = e => ft8Result(e.data);
     F.worker.onerror = e => { F.busy = false; log('FT8 worker: ' + e.message); };
   }
@@ -1614,7 +1614,7 @@ const BANDS = [[1.8e6, 2e6, '160m'], [3.5e6, 4e6, '80m'], [5.06e6, 5.45e6, '60m'
   [18.068e6, 18.168e6, '17m'], [21e6, 21.45e6, '15m'], [24.89e6, 24.99e6, '12m'], [28e6, 29.7e6, '10m'], [50e6, 54e6, '6m']];
 function adifText(qsos) {
   const f = (k, v) => v === undefined || v === null || v === '' ? '' : `<${k}:${String(v).length}>${v} `;
-  let a = `qrpeako QSO log, exported ${new Date().toISOString()}\n${f('ADIF_VER', '3.1.4')}${f('PROGRAMID', 'qrpeako')}<EOH>\n`;
+  let a = `QRPeako QSO log, exported ${new Date().toISOString()}\n${f('ADIF_VER', '3.1.4')}${f('PROGRAMID', 'QRPeako')}<EOH>\n`;
   for (const q of qsos) {
     const t = q.t.replace(/[-:]/g, ''), hz = q.f + (q.txhz || 0), b = BANDS.find(r => hz >= r[0] && hz <= r[1]);
     a += f('CALL', q.call) + f('GRIDSQUARE', q.grid) + f('MODE', q.mode) + f('QSO_DATE', t.slice(0, 8)) + f('TIME_ON', t.slice(9, 15)) +
@@ -2415,7 +2415,7 @@ function wsprTick() {
       if (have < 100 * 12000) $('wsprst').textContent = `period ${hm(period)}: only ${(have / 12000).toFixed(0)} s of audio, not decoded`;
       else {
         if (!WS.worker) {
-          WS.worker = new Worker('wsprworker.js?v=90da4da');
+          WS.worker = new Worker('wsprworker.js?v=8fa7e81');
           WS.worker.onmessage = e => wsprResult(e.data);
           WS.worker.onerror = e => { WS.busy = false; log('WSPR worker: ' + e.message); };
         }
@@ -3121,7 +3121,7 @@ navigator.mediaDevices && navigator.mediaDevices.addEventListener('devicechange'
 navigator.mediaDevices && fillAudioSelects().catch(() => {});
 window.addEventListener('resize', () => { S.fLoWf = null; drawSpectrum(); drawWfOverlay(); });
 if (new URLSearchParams(location.search).has('demo')) startDemo();
-log('qrpeako: Connect (WebUSB, Chrome / Edge) or Demo. ? shows the keys.');
+log('QRPeako: Connect (WebUSB, Chrome / Edge) or Demo. ? shows the keys.');
 </script>
 </body>
 </html>
