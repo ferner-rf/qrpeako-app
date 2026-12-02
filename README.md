@@ -2,7 +2,9 @@
 
 Browser app for the QRPeako QRP transceiver: spectrum, waterfall, tuning, receive and transmit audio
 over WebUSB, FT8, FT4, WSPR and CW. Open it at <https://app.qrpeako.com/> in Chrome or Edge (desktop or Android)
-and connect the board; `?demo` runs it without a board.
+and connect the board; `?demo` runs it without a board. Chrome / Edge offer to install it as an app
+(Android: menu > Install app; desktop: the install icon in the address bar); once opened it also starts
+without a network.
 
 This repository only carries the published page; it is generated from the (private) QRPeako
 repository, changes are made there.

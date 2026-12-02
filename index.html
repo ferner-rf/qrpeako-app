@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>QRPeako</title>
 <meta name="description" content="Spectrum, waterfall, tuning, RX audio and PTT for the QRPeako transceiver over WebUSB">
+<meta name="theme-color" content="#141922">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
 <style>
 :root {
   --bg: #f4f5f7; --panel: #ffffff; --text: #1b1f24; --muted: #5d6673; --line: #d7dbe1;
@@ -201,6 +204,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
   <h1>QRPeako</h1>
   <button id="connect" class="primary">Connect</button>
   <button id="demo">Demo</button>
+  <button id="update" class="primary" hidden title="A new app version is ready: reload now (not during a transmission)">Update</button>
   <span id="st-conn" class="chip">not connected</span>
   <span class="chips"><span id="st-tx" class="chip linkchip" title="Transmit state (and the reason of the last TX end)">RX</span>
   <span id="st-lo" class="chip linkchip" title="LO setting and NCO offset of the tuned frequency">LO –</span>
@@ -460,10 +464,10 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
   <button id="mmute">Mute</button>
   <button id="mptt" class="ptt" aria-pressed="false">PTT</button>
 </div>
-<script src="ft8.js?v=9092c11"></script>
-<script src="ft4.js?v=9092c11"></script>
-<script src="wspr.js?v=9092c11"></script>
-<script src="cw.js?v=9092c11"></script>
+<script src="ft8.js?v=e2a095c"></script>
+<script src="ft4.js?v=e2a095c"></script>
+<script src="wspr.js?v=e2a095c"></script>
+<script src="cw.js?v=e2a095c"></script>
 <script>
 'use strict';
 // ---------------------------------------------------------------- protocol (docs/usb-protocol.md)
@@ -1376,7 +1380,7 @@ function ft8Tick() {
   }
   if (have < m.need) { $('ft8st').textContent = `slot ${hms(slot)}: only ${(have / 12000).toFixed(1)} s of audio, not decoded`; return; }
   if (!F.worker) {
-    F.worker = new Worker('ft8worker.js?v=9092c11');
+    F.worker = new Worker('ft8worker.js?v=e2a095c');
     F.worker.onmessage = e => ft8Result(e.data);
     F.worker.onerror = e => { F.busy = false; log('FT8 worker: ' + e.message); };
   }
@@ -2415,7 +2419,7 @@ function wsprTick() {
       if (have < 100 * 12000) $('wsprst').textContent = `period ${hm(period)}: only ${(have / 12000).toFixed(0)} s of audio, not decoded`;
       else {
         if (!WS.worker) {
-          WS.worker = new Worker('wsprworker.js?v=9092c11');
+          WS.worker = new Worker('wsprworker.js?v=e2a095c');
           WS.worker.onmessage = e => wsprResult(e.data);
           WS.worker.onerror = e => { WS.busy = false; log('WSPR worker: ' + e.message); };
         }
@@ -3056,7 +3060,7 @@ $('theme').addEventListener('click', () => {
   const r = document.documentElement, dark = matchMedia('(prefers-color-scheme: dark)').matches;
   const cur = r.dataset.theme || (dark ? 'dark' : 'light');
   r.dataset.theme = cur === 'dark' ? 'light' : 'dark';
-  store.set('theme', r.dataset.theme);
+  store.set('theme', r.dataset.theme); themeColor();
 });
 // keyboard (not while typing in a field): tuning, mode, band, mute; Space is PTT (TX section)
 window.addEventListener('keydown', e => {
@@ -3092,6 +3096,9 @@ S.mode = store.get('mode', 'usb');
 S.filter = store.get(filterKey(S.mode), filterDefault(S.mode)); $('filter').value = String(S.filter);
 document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === S.mode));
 { const t = store.get('theme', null); if (t) document.documentElement.dataset.theme = t; }
+// the browser / installed-app title bar takes the header colour of the current theme
+function themeColor() { document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim(); }
+themeColor(); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', themeColor);
 ['dbmin', 'dbmax', 'hidelo'].forEach(id => $(id).addEventListener('input', drawSpectrum));
 ['wfmin', 'wfmax'].forEach(id => $(id).addEventListener('input', () => { $('wfauto').checked = false; }));
 $('listen').addEventListener('click', listen);
@@ -3121,6 +3128,29 @@ navigator.mediaDevices && navigator.mediaDevices.addEventListener('devicechange'
 navigator.mediaDevices && fillAudioSelects().catch(() => {});
 window.addEventListener('resize', () => { S.fLoWf = null; drawSpectrum(); drawWfOverlay(); });
 if (new URLSearchParams(location.search).has('demo')) startDemo();
+// installable app (PWA) and offline start: sw.js caches the published files. A new version waits
+// until Update is pressed, which is refused while transmitting. Only over https (the published page;
+// ?sw tries it on localhost), so the development server never serves cached files.
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || new URLSearchParams(location.search).has('sw'))) {
+  let waiting = null, reload = false;
+  const ready = w => { waiting = w; $('update').hidden = false; log('New app version ready: press Update (not during TX).'); };
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    if (reg.waiting && navigator.serviceWorker.controller) ready(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) ready(w); });
+    });
+    const check = () => reg.update().catch(() => {});      // offline: nothing to do
+    setInterval(check, 3600e3);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+  }).catch(e => log('Offline cache not available: ' + e.message));
+  // the first install also takes control (clients.claim), that must not reload the page
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (reload) location.reload(); });
+  $('update').addEventListener('click', () => {
+    if (S.txActive || TXA.ptt || Q.txing || WS.txing) { toast('Update after the transmission', true); return; }
+    if (waiting) { reload = true; waiting.postMessage('skipWaiting'); }
+  });
+}
 log('QRPeako: Connect (WebUSB, Chrome / Edge) or Demo. ? shows the keys.');
 </script>
 </body>
