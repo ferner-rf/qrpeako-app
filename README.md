@@ -12,3 +12,6 @@ repository, changes are made there.
 Licence: MIT, see [LICENSE](LICENSE). The licence covers the code only: "QRPeako" and "ferner RF" are
 trademarks of David Haberleitner, and the MIT licence grants no right to use the names or the logo;
 a modified version must not be published under them.
+
+The legal notice and privacy page ([impressum.html](impressum.html)) is not covered by the licence: a
+modified version needs its own.

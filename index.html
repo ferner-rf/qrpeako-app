@@ -35,6 +35,7 @@ header h1 { font-size: 16px; margin: 0 8px 0 0; letter-spacing: 0.02em; }
 .chip.ok { color: var(--ok); border-color: var(--ok); }
 .chip.warn { color: var(--warn); border-color: var(--warn); }
 .spacer { flex: 1; }
+header a.legal { font-size: 12px; color: var(--muted); }
 button, select, input { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
 button { cursor: pointer; white-space: nowrap; }
 button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
@@ -215,6 +216,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
   <span class="spacer"></span>
   <button id="help" title="Help: keys, mouse and the explanations under the controls">?</button>
   <button id="theme" title="Toggle light / dark">Theme</button>
+  <a class="legal" href="impressum.html" target="_blank" rel="noopener" title="Impressum / legal notice and privacy">Impressum</a>
 </header>
 <main>
   <section class="view">
@@ -464,10 +466,10 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
   <button id="mmute">Mute</button>
   <button id="mptt" class="ptt" aria-pressed="false">PTT</button>
 </div>
-<script src="ft8.js?v=e2a095c"></script>
-<script src="ft4.js?v=e2a095c"></script>
-<script src="wspr.js?v=e2a095c"></script>
-<script src="cw.js?v=e2a095c"></script>
+<script src="ft8.js?v=f3ce5c8"></script>
+<script src="ft4.js?v=f3ce5c8"></script>
+<script src="wspr.js?v=f3ce5c8"></script>
+<script src="cw.js?v=f3ce5c8"></script>
 <script>
 'use strict';
 // ---------------------------------------------------------------- protocol (docs/usb-protocol.md)
@@ -1380,7 +1382,7 @@ function ft8Tick() {
   }
   if (have < m.need) { $('ft8st').textContent = `slot ${hms(slot)}: only ${(have / 12000).toFixed(1)} s of audio, not decoded`; return; }
   if (!F.worker) {
-    F.worker = new Worker('ft8worker.js?v=e2a095c');
+    F.worker = new Worker('ft8worker.js?v=f3ce5c8');
     F.worker.onmessage = e => ft8Result(e.data);
     F.worker.onerror = e => { F.busy = false; log('FT8 worker: ' + e.message); };
   }
@@ -2419,7 +2421,7 @@ function wsprTick() {
       if (have < 100 * 12000) $('wsprst').textContent = `period ${hm(period)}: only ${(have / 12000).toFixed(0)} s of audio, not decoded`;
       else {
         if (!WS.worker) {
-          WS.worker = new Worker('wsprworker.js?v=e2a095c');
+          WS.worker = new Worker('wsprworker.js?v=f3ce5c8');
           WS.worker.onmessage = e => wsprResult(e.data);
           WS.worker.onerror = e => { WS.busy = false; log('WSPR worker: ' + e.message); };
         }
