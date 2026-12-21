@@ -1,0 +1,343 @@
+// User interface (docs/app-concept.md): one mode choice sets everything, one main button, the board is the truth.
+import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=460d864';
+import { txReasons, txStates } from './proto.js?v=460d864';
+import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=460d864';
+import { Digi, MODES, every250 } from './digi.js?v=460d864';
+import { player, mic } from './audio.js?v=460d864';
+import { Waterfall } from './waterfall.js?v=460d864';
+import { country, gridLL, path } from './geo.js?v=460d864';
+import { Log, adif, bandName } from './log.js?v=460d864';
+/* global FT8 */
+const $ = i => document.getElementById(i), all = (s, f) => document.querySelectorAll(s).forEach(f);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const mhz = f => (f / 1e6).toFixed(5), utc = t => new Date(t).toISOString().slice(11, 16), hms = t => new Date(t * 1000).toISOString().slice(11, 19);
+
+// usual frequencies per band; the bands and their edges come from the board (caps)
+const DIAL = { FT8: { '80m': 3573e3, '60m': 5357e3, '40m': 7074e3, '30m': 10136e3, '20m': 14074e3, '17m': 18100e3, '15m': 21074e3, '12m': 24915e3, '10m': 28074e3 },
+  FT4: { '80m': 3575e3, '40m': 7047.5e3, '30m': 10140e3, '20m': 14080e3, '17m': 18104e3, '15m': 21140e3, '12m': 24919e3, '10m': 28180e3 },
+  voice: { '80m': 3690e3, '60m': 5354e3, '40m': 7090e3, '20m': 14285e3, '17m': 18130e3, '15m': 21285e3, '12m': 24950e3, '10m': 28360e3 } };
+const secs = v => (v > -0.05 ? '+' : '−') + Math.abs(v).toFixed(1) + ' s';
+const NAMES = { voice: 'Voice', FT8: 'FT8', FT4: 'FT4' };
+const st = { view: 'radio', mode: store.get('n-mode', 'FT8'), band: store.get('n-band', '20m'), side: 'usb', zoom: true, last: store.get('n-last', {}), call: '', grid: '', level: 0.3, ptt: null, want: false,
+             lock: store.get('n-lock', false), only: store.get('n-only', false), auto: true, slots: [], seenGrid: new Map(), dt: null, swr: null, note: '', started: false, console: '' };
+const log = new Log(store), wf = new Waterfall($('spec'), $('wf'));
+const digital = () => st.mode !== 'voice', full = () => radio.caps.board === 3 ? 5 : 5.4;      // W at full level (Rev 0.1 measured, Rev 0.3 design value)
+const watts = l => full() * l * l, W = p => p < 1 ? p.toFixed(2) + ' W' : p.toFixed(1) + ' W';
+
+let tt; function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(tt); tt = setTimeout(() => { $('toast').hidden = true; }, 6000); }
+function conlog(t) { st.console = (st.console + t.replace(/\n?$/, '\n')).slice(-20000); if ($('con')) { $('con').textContent = st.console; $('con').scrollTop = 1e6; } }
+
+/* ---- contact and digital modes */
+const qso = new Qso({
+  onLog: l => { log.add({ t: new Date().toISOString(), call: l.call, grid: l.grid || st.seenGrid.get(l.call) || '', sent: l.sent, rcvd: l.rcvd, f: radio.wanted, mode: digi.mode, txhz: digi.hz, my: st.call, mygrid: st.grid, w: +watts(outLevel()).toFixed(2) }); toast(`${l.call} is in the log.`); },
+  onEnd: (why, his) => { if (why === 'no answer') toast(his ? `${his} did not answer. Stopped.` : 'Nobody answered the CQ. Stopped.'); },
+});
+qso.keepCq = store.get('n-keepcq', false);
+const digi = new Digi(qso, {
+  onSlot(r) {
+    st.note = r.note;
+    if (!r.note) {
+      const dts = r.decodes.map(d => d.dt).sort((a, b) => a - b); st.dt = dts.length > 2 ? dts[dts.length >> 1] : st.dt;
+      for (const d of r.decodes) { d.p = parse(d.text); if (d.p.grid) st.seenGrid.set(d.p.from, d.p.grid); }
+      st.slots.unshift(r); st.slots.length = Math.min(st.slots.length, 40);
+    }
+    qso.heard(r.decodes, r.parity); panel(); ui();
+  },
+  onChange() { panel(); ui(); }, onError: toast,
+});
+const ready = () => { if (FT8.stdCall6(st.call) && isGrid(st.grid.slice(0, 4))) return true; toast('Enter your call and locator first.'); show('setup'); return false; };
+function prepareTx(parity) {
+  Object.assign(qso, { my: st.call, grid: st.grid.slice(0, 4) });
+  if (st.auto) digi.hz = freeHz(st.slots.slice(0, 3).filter(s => parity === undefined || s.parity === parity).flatMap(s => s.decodes.map(d => d.freq)), digi.m.bw + 10);
+}
+function callCq() { if (!allowed() || !ready()) return; const p = digi.parity(Date.now() / 1000 + digi.m.slot); prepareTx(p); qso.cq(p); panel(); ui(); }
+function answer(d, parity) {
+  if (!allowed() || !ready()) return;
+  if (digi.tx) return toast('Stop the running transmission first.');
+  prepareTx(1 - parity);
+  if (!qso.answer(d, parity)) return toast('There is no call to answer in this line.');
+  if (!qso.hisGrid) qso.hisGrid = st.seenGrid.get(qso.his) || '';
+  panel(); ui();
+}
+
+/* ---- transmit: one way in, one way out */
+const edgeOk = () => { const b = radio.band(), up = !(st.side === 'lsb' && !digital()), e = radio.wanted + (up ? 3000 : -3000); return b && e >= b.lo && e <= b.hi; };
+function allowed() {
+  if (!radio.link) { toast('Connect the radio first.'); return false; }
+  if (!edgeOk()) { toast('Not sent: this frequency is outside the amateur band.'); return false; }
+  if (!digital() && st.side === 'am') { toast('AM is receive only.'); return false; }
+  return true;
+}
+async function talk() {
+  if (!allowed()) return;
+  st.want = true;
+  if (!mic.ctx) { try { await mic.start(); } catch (e) { st.want = false; return toast(e.name === 'NotAllowedError' ? 'The microphone is not allowed. Allow it for this page in the browser.' : 'Microphone: ' + e.message); } if (!st.want) return; }
+  if (st.ptt) return;
+  st.ptt = { at: Date.now(), seen: false, ka: every250(() => radio.cmd('ptt ka', true)) };
+  mic.send(true); radio.cmd('ptt on'); ui();
+}
+function hush(tell = true) { st.want = false; if (!st.ptt) return; st.ptt.ka(); st.ptt = null; mic.send(false); if (tell) radio.cmd('ptt off'); ui(); }
+const foreign = () => radio.transmitting && !st.ptt && !digi.tx, busy = () => st.ptt || digi.tx || qso.on || foreign();
+function stopAll() { if (foreign()) radio.cmd('tx off'); if (qso.on || digi.tx) digi.halt(); hush(); ui(); }
+function press() {
+  $('toast').hidden = true;
+  if (!radio.link) return doConnect();
+  if (busy()) return stopAll();
+  if (digital()) callCq(); else talk();
+}
+const release = () => { if (!digital() && !st.lock) hush(); };
+
+/* ---- tuning, mode, band */
+let tuneT = 0, tuneF = 0;
+function tune(f) {
+  if (busy()) return toast('Stop transmitting before you tune.');
+  radio.wanted = tuneF = Math.round(f / 10) * 10;
+  if (!tuneT) tuneT = setTimeout(() => { tuneT = 0; radio.cmd(`tune ${tuneF}`, true); }, 60);         // a drag sends at most 16 a second
+  const b = radio.band(tuneF); if (b) { st.band = b.name; st.last[st.mode + st.band] = tuneF; store.set('n-last', st.last); store.set('n-band', st.band); }
+  viewRange(); ui();
+}
+function setMode(mode, band = st.band) {
+  if (busy()) return toast('Stop transmitting first.');
+  if (!radio.caps.bands.some(b => b.name === band)) band = radio.caps.bands[0].name;
+  if (!DIAL[mode][band]) { const was = mode; mode = 'FT8'; toast(`${NAMES[was]} is not used on ${band.replace('m', ' m')}. Switched to FT8.`); }
+  const change = mode !== st.mode; Object.assign(st, { mode, band }); store.set('n-mode', mode); store.set('n-band', band);
+  const f = mode === 'voice' && st.last[mode + band] || DIAL[mode][band];
+  if (change) st.zoom = mode !== 'voice';
+  st.side = mode === 'voice' && f < 10e6 && band !== '60m' ? 'lsb' : 'usb';
+  radio.cmd(`mode ${st.side}`, true); radio.cmd('filter 2.8k', true); st.filter = '2.8k';
+  st.slots = []; st.swr = null; qso.reset();
+  if (mode === 'voice') digi.on = false; else { digi.start(mode); if (radio.link && radio.link.hint) radio.link.hint({ mode }); }
+  wf.clear('audio'); tune(f); panel();
+}
+const sideband = () => digital() ? 'usb' : st.side;
+function viewRange() {
+  const f = radio.wanted, c = radio.spec ? radio.spec.fLo : f;
+  if (st.zoom && digital()) wf.view('audio', f, f + 3000); else if (st.zoom) wf.view('band', f - 5000, f + 5000); else wf.view('band', c - 42e3, c + 42e3);
+  marks();
+}
+function marks() {
+  const { a, z } = wf, x = f => (f - a) / (z - a) * 100, inFt8 = digital() && st.zoom; let h = '';
+  if (inFt8) h += `<div class="mine" style="left:${x(a + digi.hz)}%;width:${digi.m.bw / 30}%"><span>TX</span></div>`;
+  else { const bw = 2800, l = sideband() === 'lsb' ? radio.wanted - bw : sideband() === 'am' ? radio.wanted - bw : radio.wanted, w = sideband() === 'am' ? 2 * bw : bw; h += `<div class="pass" style="left:${x(l)}%;width:${w / (z - a) * 100}%"></div>`; }
+  const d = st.zoom ? digital() ? 500 : 2000 : 20e3; for (let f = Math.ceil((a + 1) / d) * d; f < z; f += d) if (x(f) > 5 && x(f) < 95) h += `<span class="tick" style="left:${x(f)}%">${inFt8 ? Math.round(f - a) : (f / 1e6).toFixed(3)}</span>`;
+  if (digital()) {
+    const s = st.slots.slice(0, 2), seen = new Set(), lanes = [[], [], [], []], gap = 9000 / ($('stage').clientWidth || 900); let k = 0;     // a label is about 90 px wide
+    s.forEach((r, i) => r.decodes.forEach((d, j) => { const me = st.call && d.p.to === st.call; if (!d.p.from || seen.has(d.p.from) || !(d.p.cq || me) || !st.zoom) return; seen.add(d.p.from);
+      const l = Math.min(88, Math.max(12, x(radio.wanted + d.freq + digi.m.mid))), n = lanes.findIndex(o => o.every(v => Math.abs(v - l) > gap));
+      if (k++ < 14 && n >= 0) { lanes[n].push(l); h += `<button class="${me ? 'me' : ''}" data-d="${i}.${j}" style="left:${l}%;top:${42 + 13 * n}%">${esc(d.p.from)}</button>`; } }));
+  }
+  $('marks').innerHTML = h;
+}
+
+/* ---- mode panel */
+const where = (call, grid) => { const me = gridLL(st.grid), c = country(call), ll = gridLL(grid) || c && c.ll, p = path(me, ll); return { name: c ? c.name : '', p, about: !gridLL(grid) }; };
+const MARK = { country: 'new country', worked: 'worked', band: 'new on this band', '': '' };
+const dist = w => w.p ? `${w.about ? '≈ ' : ''}${w.p.km.toLocaleString('en').replace(/,/g, ' ')} km` : '';
+function rowHtml(d, i, j) {
+  const p = d.p, g = p.grid || st.seenGrid.get(p.from) || '', w = where(p.from, g), m = p.from ? log.mark(p.from, radio.wanted) : '', me = st.call && p.to === st.call;
+  return `<button class="dec ${p.cq ? 'cq' : ''} ${me ? 'me' : ''} ${m === 'worked' ? 'old' : ''}" data-d="${i}.${j}" ${p.from ? '' : 'disabled'}><span class="snr">${report(d.snr)}</span><span class="msg">${esc(d.text)}</span><span class="km">${p.from ? dist(w) : ''}</span>
+<span class="sub">${[w.name, g, w.p ? w.p.deg + '°' : '', Math.round(d.freq) + ' Hz', secs(d.dt)].filter(Boolean).map(esc).join(' · ')}${m ? ` <b class="${m}">${MARK[m]}</b>` : ''}</span></button>`;
+}
+const LABEL = { cq: () => 'CQ', grid: () => 'Locator', rpt: q => 'Report ' + (q.sentRpt || ''), rrpt: q => 'Report R' + (q.sentRpt || ''), rr73: () => 'RR73', 73: () => '73' };
+function qsoHtml() {
+  if (!qso.role) return '';
+  const w = qso.his ? where(qso.his, qso.hisGrid) : null, steps = STEPS[qso.role], k = steps.indexOf(qso.step), done = qso.logged && !qso.on;
+  return `<div class="qso"><div class="row"><b class="big">${qso.his ? esc(qso.his) : 'Calling CQ'}</b><span>${w ? [w.name, qso.hisGrid, dist(w), w.p ? w.p.deg + '°' : ''].filter(Boolean).map(esc).join(' · ') : ''}</span></div>
+<div class="steps">${steps.map((s, i) => `<button data-step="${s}" class="${done || i < k ? 'done' : i === k && qso.on ? 'now' : ''}" ${s !== 'cq' && !qso.his ? 'disabled' : ''}>${LABEL[s](qso)}</button>`).join('')}</div>
+<small>${done ? 'Complete and logged.' : !qso.on ? 'Stopped. Tap a step to go on from there.' : qso.hold ? `${esc(qso.his)} is working someone else. Waiting.` : `${qso.got ? `Received: ${esc(qso.got)}. ` : ''}Try ${qso.tries + (digi.tx ? 0 : 1)} of ${qso.step === 'cq' ? 10 : qso.step === '73' ? 1 : 6}.`}</small></div>
+${qso.callers.length ? `<div class="wait">Also calling you: ${qso.callers.map((c, i) => `<button data-c="${i}">${esc(c.from)} ${report(c.d.snr)}</button>`).join(' ')}</div>` : ''}`.replace(`Try 0 of`, 'Try 1 of');
+}
+function panel() {
+  if (!digital()) {
+    if ($('mg')) return;
+    $('panel').innerHTML = `<h2>Voice</h2><div class="row"><label for="side">Sideband</label><select id="side"><option value="usb">USB</option><option value="lsb">LSB</option><option value="am">AM, receive only</option></select></div>
+<div class="row"><label for="fil">Filter</label><select id="fil"><option>2.8k</option><option>2.4k</option><option>1.8k</option></select></div>
+<div class="row"><label for="mg">Microphone</label><input type="range" id="mg" min="0" max="4" step="0.05" value="${mic.gain}"></div><div class="meter"><i id="ml"></i></div>
+<div class="row"><label for="lock">Tap to talk, tap to stop</label><input type="checkbox" id="lock" ${st.lock ? 'checked' : ''}></div>
+<h2>Log this contact</h2><form id="vlog"><input id="vcall" placeholder="Call" aria-label="Call" required autocapitalize="characters" autocomplete="off"><div class="row"><input id="vs" value="59" aria-label="Report sent"><input id="vr" value="59" aria-label="Report received"></div><input id="vn" placeholder="Name, park or note" aria-label="Note"><button>Add to log</button></form>`;
+    $('side').value = st.side; $('fil').value = st.filter || '2.8k';
+    $('side').onchange = e => { if (busy()) { e.target.value = st.side; return toast('Stop transmitting first.'); } st.side = e.target.value; radio.cmd(`mode ${st.side}`, true); radio.cmd(st.side === 'am' ? 'filter 10k' : `filter ${$('fil').value}`, true); $('fil').disabled = st.side === 'am'; marks(); ui(); };
+    $('fil').onchange = e => { st.filter = e.target.value; radio.cmd(`filter ${st.filter}`, true); };
+    $('mg').oninput = e => { mic.setGain(+e.target.value); store.set('n-mic', +e.target.value); };
+    $('lock').onchange = e => { st.lock = e.target.checked; store.set('n-lock', st.lock); if (!st.lock) hush(); ui(); };
+    $('vlog').onsubmit = e => { e.preventDefault(); const c = $('vcall').value.trim().toUpperCase(); log.add({ t: new Date().toISOString(), call: c, grid: '', sent: $('vs').value, rcvd: $('vr').value, note: $('vn').value.trim(), f: radio.wanted, mode: st.side.toUpperCase(), my: st.call, mygrid: st.grid, w: +watts(outLevel()).toFixed(2) }); e.target.reset(); toast(`${c} is in the log.`); };
+    return;
+  }
+  const s = st.slots, list = s.map((r, i) => { const rows = r.decodes.map((d, j) => [d, j]).filter(([d]) => !st.only || d.p.cq || d.p.to === st.call).sort((a, b) => (b[0].p.to === st.call) - (a[0].p.to === st.call) || b[0].snr - a[0].snr);
+    return `<div class="slot">${hms(r.slot)}<span>${r.decodes.length} heard</span></div>` + rows.map(([d, j]) => rowHtml(d, i, j)).join(''); }).join('');
+  if (!$('declist')) {
+    $('panel').innerHTML = `<div id="qbox"></div><div class="row tools"><label><input type="checkbox" id="only"> CQ only</label><label><input type="checkbox" id="keep"> Keep calling CQ</label><button id="autohz"></button></div><div id="declist"></div>`;
+    $('only').checked = st.only; $('keep').checked = qso.keepCq;
+    $('only').onchange = e => { st.only = e.target.checked; store.set('n-only', st.only); panel(); }; $('keep').onchange = e => { qso.keepCq = e.target.checked; store.set('n-keepcq', qso.keepCq); };
+    $('autohz').onclick = () => { st.auto = !st.auto; panel(); };
+  }
+  $('qbox').innerHTML = qsoHtml(); $('autohz').textContent = `TX ${digi.hz} Hz, ${st.auto ? 'auto' : 'fixed'}`; $('autohz').setAttribute('aria-pressed', !st.auto);
+  const key = String([st.mode, !!radio.link, s.length && s[0].slot, st.only, log.qsos.length, st.grid, st.call]);     // redraw only on a change: a tap must not lose its row
+  if ($('declist').dataset.k !== key) { $('declist').dataset.k = key; $('declist').innerHTML = list || `<p class="dim">${radio.link ? `The first stations appear after a full ${digi.m.slot} s slot.` : 'Connect the radio or start the demo.'}</p>`; }
+  marks();
+}
+
+/* ---- status line and main button */
+const outLevel = () => Math.min(st.level, radio.status && radio.status.levelCap || 1);
+function tele() {
+  const s = radio.status, no = (l, why) => [l, '–', '', why], c = [];
+  if (!s) return $('tele').innerHTML = `<span>${radio.link ? 'Waiting for the radio' : 'No radio connected'}</span>`;
+  const on = s.txState === 2, b = radio.caps.board;
+  c.push(b === 1 ? no('SWR', 'This board has no SWR sensor.') : st.swr ? ['SWR', st.swr.toFixed(1), (st.swr > 3 ? 'bad' : st.swr > 2 ? 'warn' : '') + (on ? '' : ' old'), 'Standing wave ratio of the last transmission. Below 2 is good.'] : no('SWR', 'Measured while transmitting, from about 1 W.'));
+  c.push(['Output', on && s.pout !== undefined ? W(s.pout) : on ? '–' : '0 W', on ? 'tx' : '', s.pout50 ? 'Peak power, correct only into 50 ohm.' : 'Measured output power. Set the wanted power with the button at the bottom right.']);
+  c.push(['PA', s.paC.toFixed(0) + ' °C', s.paC >= 85 ? 'bad' : s.paC >= 70 ? 'warn' : '', 'Temperature of the power amplifier. From 70 °C the power goes down, at 85 °C transmitting stops.']);
+  c.push(s.vbus === undefined ? no('5 V', 'This board does not measure the USB voltage.') : ['5 V', s.vbus.toFixed(2) + ' V', s.vbus < 4.5 || s.vbus > 5.6 ? 'bad' : s.vbus < 4.7 ? 'warn' : '', 'USB voltage at the radio. If it drops below 4.7 V while transmitting, use a shorter cable or a stronger supply.']);
+  c.push(s.iin === undefined ? b === 1 ? ['PA current', on ? s.paA.toFixed(2) + ' A' : '0 A', '', 'Current of the power amplifier.'] : ['Current', on ? '–' : '0 A', '', 'USB current while transmitting, estimated.'] : ['Current', s.iin.toFixed(1) + ' A', s.iin > 2.3 ? 'warn' : '', 'USB current, estimated. The radio holds it below 2.3 A.']);
+  const cap = s.levelCap ?? 1; c.push(['USB', cap >= 0.95 ? '3 A' : cap >= 0.5 ? '1.5 A' : 'weak', cap < 0.5 ? 'warn' : '', s.supplyOverride ? 'The supply limit is lifted.' : `This supply allows up to ${W(watts(cap))}.`]);
+  if (digital()) c.push(['Clock', st.dt === null ? '–' : secs(st.dt), st.dt !== null && Math.abs(st.dt) > 0.8 ? 'bad' : '', 'Difference between this device and the stations heard. Above 1 s nobody can decode you.']);
+  $('tele').innerHTML = c.map(([l, v, k, t]) => `<button class="${k}" data-t="${esc(t)}" title="${esc(t)}"><small>${l}</small>${v}</button>`).join('');
+}
+function why() {                                              // reason for less power than wanted
+  const s = radio.status; if (!s) return ''; const cap = s.levelCap ?? 1;
+  return s.derate !== undefined && s.derate < 0.98 ? 'limited by the temperature' : cap < st.level - 0.01 ? 'limited by the USB supply' : '';
+}
+function ui() {
+  const s = radio.status, g = $('go'), air = !!s && s.txState === 2, f = foreign(), b = busy(), now = Date.now() / 1000, m = digi.m;
+  document.body.classList.toggle('air', air || !!digi.tx || !!st.ptt);
+  $('band').textContent = (radio.band() ? radio.band().name.replace('m', ' m') : 'No band') + ' ▾'; if (document.activeElement !== $('freq')) $('freq').value = mhz(radio.wanted);
+  all('[data-m]', e => e.setAttribute('aria-pressed', e.dataset.m === st.mode)); all('[data-z]', e => e.setAttribute('aria-pressed', !!+e.dataset.z === st.zoom));
+  g.className = !radio.link ? 'plain' : b ? (air || digi.tx || st.ptt ? 'run air' : 'run') : '';
+  g.textContent = !radio.link ? 'Connect radio' : f ? 'Stop' : st.ptt ? st.lock ? 'Stop' : 'Release to stop' : b ? 'Stop' : digital() ? 'Call CQ' : st.side === 'am' ? 'AM: receive only' : st.lock ? 'Talk' : 'Hold to talk';
+  $('trydemo').hidden = !!radio.link;
+  const left = m.slot - now % m.slot + (digi.parity(now) === qso.parity ? m.slot : 0);
+  $('say').textContent = !radio.link ? 'Chrome or Edge, USB cable to the radio' : f ? `${['', 'The app', 'Another program', 'The console'][s.pttSrc] || 'Another source'} is transmitting`
+    : digi.tx ? 'Sending: ' + digi.tx.msg : st.ptt ? `On the air, ${mhz(radio.wanted)} MHz` : qso.on ? qso.hold ? `Waiting for ${qso.his}` : `Next in ${Math.max(0, Math.ceil(left > m.slot * 2 - 0.3 ? 0 : left))} s: ${qso.message}`
+    : s && s.dryRun ? 'Test firmware: nothing is transmitted' : digital() && st.note ? st.note : why() ? `${W(watts(outLevel()))}, ${why()}` : '';
+  $('pwrb').textContent = W(watts(outLevel())); $('volb').textContent = !player.on ? 'Listen' : player.muted ? 'Muted' : 'Volume';
+  if (radio.wanted) { const up = sideband() !== 'lsb', o = air ? 0 : wf.over(up ? radio.wanted : radio.wanted - 2800, up ? radio.wanted + 2800 : radio.wanted); $('smb').style.width = Math.min(100, o * 1.6) + '%'; $('smt').textContent = air ? 'TX' : `+${Math.round(o)} dB`; }
+  $('pwrt').textContent = `Wanted ${W(watts(st.level))}${why() ? `, now ${W(watts(outLevel()))}, ${why()}` : ''}.`;
+}
+
+/* ---- log, setup, lab */
+const field = (id, l, c) => `<div class="f"><label for="${id}">${l}</label>${c}</div>`, card = (t, tag, h) => `<div class="card"><span class="tag">${tag}</span><h2>${t}</h2>${h}</div>`;
+let find = '', undo = null;
+function drawLog() {
+  log.load(); const L = [...log.qsos].reverse(), hit = q => [q.call, q.grid, q.note, q.mode, bandName(q.f), (country(q.call) || {}).name].join(' ').toLowerCase().includes(find.toLowerCase()), F = L.filter(hit);
+  $('lsum').textContent = (n => `${L.length} ${L.length === 1 ? 'contact' : 'contacts'}, ${n} ${n === 1 ? 'country' : 'countries'}`)(new Set(L.map(q => (country(q.call) || {}).name).filter(Boolean)).size);
+  $('lrows').innerHTML = F.slice(0, 300).map(q => { const w = where(q.call, q.grid); return `<tr><td>${esc(q.t.slice(5, 10))} ${utc(q.t)}</td><td><b>${esc(q.call)}</b><small>${esc([w.name, q.grid, dist(w)].filter(Boolean).join(' · '))}${q.note ? '<br>' + esc(q.note) : ''}</small></td><td>${esc(bandName(q.f).replace('m', ' m'))}<small>${esc(q.mode)}</small></td><td class="hidep">${esc(q.sent)} / ${esc(q.rcvd)}</td><td><button data-del="${esc(q.t)}" aria-label="Delete ${esc(q.call)}">Delete</button></td></tr>`; }).join('') || `<tr><td colspan="5">${L.length ? 'No contact found.' : 'No contacts yet. FT8 contacts arrive here by themselves.'}</td></tr>`;
+}
+const VIEWS = {
+  log() {
+    $('v-log').innerHTML = `<div class="row"><h1>Log</h1><span id="lsum" class="dim"></span><input id="find" placeholder="Search" aria-label="Search the log"><button id="undo" hidden>Undo delete</button><button id="adif">Export ADIF</button></div><div class="card"><table><thead><tr><th>UTC</th><th>Station</th><th>Band</th><th class="hidep">Sent / received</th><th></th></tr></thead><tbody id="lrows"></tbody></table></div>`;
+    $('find').value = find; $('find').oninput = e => { find = e.target.value; drawLog(); }; drawLog(); $('undo').hidden = !undo;
+    $('undo').onclick = () => { log.add(undo); log.qsos.sort((a, b) => a.t < b.t ? -1 : 1); log.save(); undo = null; $('undo').hidden = true; drawLog(); };
+    $('adif').onclick = () => { log.load(); if (!log.qsos.length) return toast('The log is empty.'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([adif(log.qsos)], { type: 'text/plain' })); a.download = `qrpeako_${new Date().toISOString().slice(0, 10)}.adi`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); };
+    $('lrows').onclick = e => { const t = e.target.dataset.del; if (!t) return; undo = log.qsos.find(q => q.t === t); log.remove(undo); $('undo').hidden = false; drawLog(); };
+  },
+  async setup() {
+    const R = 'Stored on the radio', D = 'Stored on this device', theme = store.get('theme', '');
+    $('v-setup').innerHTML = `<h1>Setup</h1><div class="cols">` +
+      card('Station', R, field('su-call', 'Call', `<input id="su-call" autocapitalize="characters" autocomplete="off" value="${esc(st.call)}">`) + field('su-grid', 'Locator', `<input id="su-grid" maxlength="6" autocomplete="off" placeholder="JN88" value="${esc(st.grid)}">`) + '<p class="dim">The locator gives distance and direction of every station.</p>') +
+      card('Sound', D, field('su-out', 'Listen on', '<select id="su-out"></select>') + field('su-in', 'Microphone', '<select id="su-in"></select>') + '<button id="su-names">Show device names</button>') +
+      card('USB supply', 'Until the radio restarts', `<p id="su-cap"></p>${field('su-ovr', 'Lift the limit', '<input type="checkbox" id="su-ovr">')}<p class="dim">Only with a supply that can deliver 2.5 A. A weak port may switch off. The protection of the radio stays active.</p>`) +
+      card('Display and app', D, field('su-th', 'Appearance', '<select id="su-th"><option value="">As the system</option><option value="light">Light</option><option value="dark">Dark</option></select>') + field('su-auto', 'Connect by itself', '<input type="checkbox" id="su-auto">')) +
+      card('Not moved yet', '', '<p>CW, WSPR, the antenna analyser and the crystal calibration are still in the previous app. Station data and log are shared.</p><a class="btn" id="old" href="../index.html">Open the previous app</a>') +
+      card('About', '', `<p id="su-about"></p>${radio.link ? '<button id="su-off">Disconnect</button>' : ''}<div class="maker">${document.querySelector('#maker').innerHTML}</div><p><a href="../impressum.html">Legal notice and privacy</a></p>`) + '</div>';
+    const save = (k, v) => { st[k] = v; radio.cmd(`station ${k} ${v || '-'}`, true); store.set('ft8' + k, v); panel(); };
+    $('su-call').onchange = e => { const v = e.target.value = e.target.value.trim().toUpperCase(); if (v && !FT8.stdCall6(v)) toast('FT8 needs a standard call such as OE3XYZ.'); save('call', v); };
+    $('su-grid').onchange = e => { const v = e.target.value.trim(), g = e.target.value = v.slice(0, 4).toUpperCase() + v.slice(4).toLowerCase(); if (g && !gridLL(g)) return toast('A locator looks like JN88 or JN88ee.'); save('grid', g); };
+    $('su-th').value = theme; $('su-th').onchange = e => { store.set('theme', e.target.value); applyTheme(); };
+    $('su-auto').checked = store.get('autoconn', true); $('su-auto').onchange = e => store.set('autoconn', e.target.checked);
+    const s = radio.status; $('su-cap').textContent = s ? `The connected supply allows up to ${W(watts(s.levelCap ?? 1))}.` : 'Shown when the radio is connected.'; $('su-ovr').checked = !!(s && s.supplyOverride); $('su-ovr').onchange = e => radio.cmd(`tx supply override ${e.target.checked ? 'on' : 'off'}`);
+    $('su-about').textContent = radio.link ? `${radio.name}, board revision 0.${radio.caps.board}${radio.caps.old ? ', older firmware' : ''}.` : 'No radio connected.';
+    const fill = async () => { if (!navigator.mediaDevices) return; const ds = await navigator.mediaDevices.enumerateDevices(); if (!$('su-out')) return;
+      for (const [id, kind, cur] of [['su-out', 'audiooutput', player.sink], ['su-in', 'audioinput', mic.deviceId]]) { $(id).innerHTML = '<option value="">Automatic</option>' + ds.filter(d => d.kind === kind && d.label && !['default', 'communications'].includes(d.deviceId)).map(d => `<option value="${esc(d.deviceId)}">${esc(d.label)}</option>`).join(''); $(id).value = cur; if ($(id).selectedIndex < 0) $(id).value = ''; } };
+    $('su-out').onchange = e => { store.set('n-out', e.target.value); player.setSink(e.target.value).catch(x => toast('Sound: ' + x.message)); }; $('su-in').onchange = e => { hush(); mic.deviceId = e.target.value; store.set('n-in', mic.deviceId); mic.stop(); };
+    $('su-names').onclick = async () => { try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop()); await fill(); } catch (e) { toast('The browser shows names only after you allow the microphone.'); } };
+    if ($('su-off')) $('su-off').onclick = () => { stopAll(); disconnect(); show('setup'); };
+    await fill();
+  },
+  lab() {
+    $('v-lab').innerHTML = `<h1>Lab</h1><p class="dim">For measuring and fault finding. Nothing here is needed on the air.</p><div class="cols">` + card('Console', '', '<pre id="con"></pre><form class="row" id="cf"><input id="cmd" aria-label="Command" placeholder="help" autocomplete="off" autocapitalize="off"><button>Send</button></form>') + card('Raw values', '', '<table id="raw"></table>') + '</div>';
+    conlog(''); $('cf').onsubmit = e => { e.preventDefault(); const c = $('cmd').value.trim(); if (!c) return; if (!radio.link) return toast('Connect the radio first.'); radio.cmd(c); $('cmd').value = ''; }; raw();
+  },
+};
+function raw() {
+  const s = radio.status; if (!$('raw')) return;
+  $('raw').innerHTML = !s ? '<tr><td>No radio connected</td></tr>' : [['LO', mhz(s.fLo) + ' MHz'], ['TX state', `${txStates[s.txState]}, last end: ${txReasons[s.txReason]}`], ['V_PA', s.vpa === undefined ? 'not measured' : s.vpa.toFixed(2) + ' V'], ['Core 1', `${(s.blkAvg / 27.31).toFixed(0)} %`], ['Audio FIFO', s.fifo], ['Dropped / ADC overruns', `${s.dropped} / ${s.overruns}`], ['TX ring / underruns', `${s.appLevel} / ${s.appUnder}`], ['ADC', s.adc.map(v => v.toFixed(3)).join('  ') + ' V'], ['Status version', s.version]].map(([k, v]) => `<tr><td>${k}</td><td>${esc(v)}</td></tr>`).join('');
+}
+function show(v) {
+  if (!$('v-' + v)) v = 'radio'; st.view = v; all('.view', e => { e.hidden = e.id !== 'v-' + v; }); all('nav button[data-v]', e => e.dataset.v === v ? e.setAttribute('aria-current', 'page') : e.removeAttribute('aria-current'));
+  $('vfo').hidden = v !== 'radio'; all('.pop', e => { e.hidden = true; }); if (location.hash.slice(1) !== v) history.replaceState(null, '', location.search + '#' + v); if (VIEWS[v]) VIEWS[v](); ui();
+}
+const applyTheme = () => { const t = store.get('theme', ''); if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; };
+
+/* ---- the radio talks */
+radio.on('spectrum', sp => { wf.feedBand(sp); if (!st.zoom && Math.abs((wf.a + wf.z) / 2 - sp.fLo) > 1) viewRange(); });
+radio.on('audio', a => { player.push(a); digi.audio(a); if (digital() && !radio.transmitting) wf.feedAudio(a.s, radio.wanted); });
+radio.on('status', s => {
+  if (!st.started) { st.started = true; if (radio.link.kind === 'usb') { if (!s.rxEn && !s.paOn) radio.cmd('rx on', true); if (!s.running) radio.cmd('rx start adc', true); } }
+  if (!tuneT && Math.abs(s.wanted - radio.wanted) > 5 && Date.now() - st.setAt > 1500) { radio.wanted = s.wanted; const b = radio.band(); if (b) st.band = b.name; viewRange(); }   // tuned from outside (CAT)
+  if (s.swr !== undefined) st.swr = s.swr;
+  if (st.ptt) { if (radio.transmitting) st.ptt.seen = true; else if (st.ptt.seen) { hush(false); toast('The radio stopped transmitting: ' + txReasons[s.txReason] + '.'); } }
+  if (digi.tx && s.txState === 0 && s.txReason > 1 && Date.now() / 1000 - digi.tx.at > 0.6) { digi.halt(); toast('The radio stopped transmitting: ' + txReasons[s.txReason] + '.'); }
+  mic.rate(s); player.apply(); tele(); ui(); raw();
+});
+radio.on('caps', () => { st.setAt = Date.now(); setMode(st.mode, st.band); });
+radio.on('station', s => { if (radio.link.kind === 'usb') { st.call = s.call; st.grid = s.grid; } st.level = Math.max(0.05, Math.min(1, s.power)); $('pwr').value = st.level; panel(); });
+radio.on('text', t => {
+  if (/^caps:/.test(t)) return; conlog(t);
+  const p = t.match(/^ptt on: (.+)/m); if (p && !/^ok/.test(p[1])) { digi.halt(); hush(false); toast('The radio refused to transmit: ' + p[1] + '.'); }
+  else if (/^refused|: refused|^cannot /i.test(t)) toast('Radio: ' + t.trim().split('\n')[0]);
+});
+radio.on('log', conlog);
+radio.on('link', w => {
+  if (w) toast(w); hush(false); digi.halt(); st.started = false; st.setAt = Date.now(); st.slots = []; st.dt = st.swr = null; mic.stop(); if (!radio.link) player.stop();
+  document.body.classList.toggle('demo', !!radio.link && radio.link.kind === 'demo');
+  $('link').textContent = radio.link ? radio.link.kind === 'demo' ? 'Demo, nothing is transmitted' : radio.name : 'Not connected'; $('off').hidden = !radio.link;
+  if (radio.link) setTimeout(() => { if (radio.link && radio.caps.old) setMode(st.mode, st.band); }, 1200);      // firmware without caps
+  if (radio.link && store.get('listening', false) && radio.link.kind === 'usb') player.start().catch(() => {});
+  panel(); tele(); ui();
+});
+async function doConnect() { try { await connect(); } catch (e) { if (e.name !== 'NotFoundError') toast(e.message); } }
+
+/* ---- controls */
+all('nav button[data-v]', e => { e.onclick = () => show(e.dataset.v); }); addEventListener('hashchange', () => show(location.hash.slice(1)));
+all('[data-m]', e => { e.onclick = () => st.mode !== e.dataset.m && setMode(e.dataset.m); }); all('[data-z]', e => { e.onclick = () => { st.zoom = !!+e.dataset.z; viewRange(); ui(); }; });
+const pop = id => { const h = $(id).hidden; all('.pop', e => { e.hidden = true; }); $(id).hidden = !h; };
+$('volb').onclick = async () => { if (player.on) return pop('volp'); try { await player.start(); store.set('listening', true); } catch (e) { toast('Sound: ' + e.message); } ui(); };
+$('pwrb').onclick = () => pop('pwrp'); $('band').onclick = () => { pop('bandpop'); $('bandpop').innerHTML = radio.caps.bands.map(b => `<button data-b="${esc(b.name)}" aria-pressed="${b.name === st.band}">${esc(b.name.replace('m', ' m'))}</button>`).join(''); };
+$('bandpop').onclick = e => { const b = e.target.dataset.b; if (b) { $('bandpop').hidden = true; setMode(st.mode, b); } };
+$('vol').oninput = e => { player.volume = +e.target.value; store.set('n-vol', player.volume); player.apply(); }; $('mute').onchange = e => { player.muted = e.target.checked; player.apply(); ui(); }; $('soff').onclick = () => { player.stop(); store.set('listening', false); $('volp').hidden = true; ui(); };
+let pt; $('pwr').oninput = e => { st.level = +e.target.value; radio.cmd(`txb limit ${st.level.toFixed(2)}`, true); clearTimeout(pt); pt = setTimeout(() => radio.cmd(`station power ${st.level.toFixed(2)}`, true), 3000); ui(); };
+const step = d => tune(radio.wanted + d * (digital() ? 1000 : 100)); $('up').onclick = () => step(1); $('dn').onclick = () => step(-1);
+$('freq').onchange = e => { let f = parseFloat(e.target.value.replace(',', '.')); e.target.blur(); if (!f) return ui(); f = f < 100 ? f * 1e6 : f < 1e5 ? f * 1e3 : f; if (f < 1e6 || f > 30e6) { toast('The radio receives from 1 to 30 MHz.'); return ui(); } tune(f); };
+$('trydemo').onclick = () => demo(); $('off').onclick = () => { stopAll(); disconnect(); };
+$('tele').onclick = e => { const b = e.target.closest('button'); if (b) toast(b.dataset.t); };
+document.addEventListener('click', e => {
+  const d = e.target.closest('[data-d]'), c = e.target.closest('[data-c]'), s = e.target.closest('[data-step]');
+  if (d) { const [i, j] = d.dataset.d.split('.'), r = st.slots[i]; if (r) answer(r.decodes[j], r.parity); }
+  else if (c) { const x = qso.callers[+c.dataset.c]; if (x) answer(x.d, x.parity); }
+  else if (s) { if (digi.tx) toast('Wait for the end of this transmission.'); else if (allowed()) { qso.pick(s.dataset.step); panel(); ui(); } }
+  const btn = e.target.closest('button'); if (e.detail && btn) btn.blur(); if (!e.target.closest('.pop,#volb,#pwrb,#band')) all('.pop', x => { x.hidden = true; });
+});
+let drag = null; const S = $('stage'), ftz = () => digital() && st.zoom, at = e => { const r = S.getBoundingClientRect(); return wf.a + (e.clientX - r.left) / r.width * (wf.z - wf.a); };
+S.onpointerdown = e => { if (e.target.closest('button') || !radio.link) return; drag = { x: e.clientX, f: radio.wanted, moved: false }; S.setPointerCapture(e.pointerId); };
+S.onpointermove = e => { if (!drag || ftz()) return; const d = e.clientX - drag.x; if (Math.abs(d) > 6) drag.moved = true; if (drag.moved && !busy()) tune(Math.round((drag.f + (st.zoom ? -1 : 1) * d * (wf.z - wf.a) / S.clientWidth) / 100) * 100); };
+S.onpointerup = e => {
+  if (drag && !drag.moved) { if (ftz()) { if (busy()) toast('Stop first, then choose another TX frequency.'); else { st.auto = false; digi.hz = Math.round(Math.max(200, Math.min(2800, at(e) - radio.wanted))); panel(); } } else tune(Math.round((at(e) + (digital() ? 0 : sideband() === 'lsb' ? 1400 : sideband() === 'usb' ? -1400 : 0)) / 100) * 100); }
+  drag = null; }; S.onpointercancel = () => { drag = null; };
+S.addEventListener('wheel', e => { e.preventDefault(); if (!ftz()) step(e.deltaY < 0 ? 1 : -1); }, { passive: false });
+const G = $('go'); G.onpointerdown = e => { if (e.button) return; e.preventDefault(); if (radio.link) { G.setPointerCapture(e.pointerId); press(); } }; G.onpointerup = G.onpointercancel = release; G.oncontextmenu = e => e.preventDefault();
+G.onclick = e => { if (!radio.link || e.detail === 0) press(); };           // connect needs a click; also assistive technology
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') { if (busy()) stopAll(); all('.pop', x => { x.hidden = true; }); return; }
+  if (e.code === 'Space' && radio.link && (!e.target.closest('input,select,button,textarea,a') || e.target === G)) { e.preventDefault(); if (!e.repeat) press(); }
+  if (e.target === S && /^Arrow(Left|Right)$/.test(e.key)) { e.preventDefault(); step(e.key === 'ArrowRight' ? 1 : -1); }
+});
+addEventListener('keyup', e => { if (e.code === 'Space') { if (e.target === G) e.preventDefault(); release(); } });
+addEventListener('blur', release); addEventListener('pagehide', () => { if (busy() && !foreign()) stopAll(); }); document.addEventListener('visibilitychange', () => { if (document.hidden) hush(); wake(); });
+// a phone must not sleep during a contact: the page and its keepalive would stop
+let lock = null; async function wake() { if (!navigator.wakeLock || wake.b) return; wake.b = true; try { if (qso.on && !lock && !document.hidden) { lock = await navigator.wakeLock.request('screen'); lock.onrelease = () => { lock = null; }; } else if (!qso.on && lock) await lock.release(); } catch (e) { lock = null; } wake.b = false; }
+setInterval(() => { ui(); wake(); if ($('ml')) $('ml').style.width = mic.level() * 100 + '%'; }, 250);
+
+/* ---- start */
+Object.assign(st, { call: store.get('ft8call', ''), grid: store.get('ft8grid', ''), setAt: 0 }); player.volume = store.get('n-vol', 1); $('vol').value = player.volume; player.sink = store.get('n-out', ''); mic.deviceId = store.get('n-in', ''); mic.gain = store.get('n-mic', 1);
+applyTheme(); if (!NAMES[st.mode]) st.mode = 'FT8'; st.zoom = digital(); radio.wanted = DIAL[st.mode][st.band] || 14074e3; if (digital()) digi.mode = st.mode;
+viewRange(); panel(); tele(); show(location.hash.slice(1) || 'radio');
+if (/[?&]demo/.test(location.search)) demo(); else if (store.get('autoconn', true)) autoconnect().catch(e => conlog(e.message));

@@ -3,7 +3,7 @@
 // into VERSION, so every publish installs a new worker. The new worker waits until the page asks it to
 // take over (the "Update" button), never in the middle of a transmission. Other origins (wspr.live)
 // are not touched.
-const VERSION = 'f3ce5c8';
+const VERSION = '460d864';
 const CACHE = 'qrpeako-' + VERSION;
 const FILES = ['./', 'index.html', 'impressum.html', 'ft8.js', 'ft4.js', 'ft8worker.js', 'wspr.js', 'wsprworker.js', 'cw.js',
   'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
@@ -26,6 +26,7 @@ self.addEventListener('message', e => { if (e.data === 'skipWaiting') self.skipW
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  if (new URL(req.url).pathname.includes('/next/')) return;      // the next app always comes from the network (not installable yet)
   // page loads map onto index.html (any ?query), except the legal page, which is its own document
   const key = req.mode === 'navigate' && !new URL(req.url).pathname.endsWith('/impressum.html') ? 'index.html' : req;
   e.respondWith(caches.open(CACHE)

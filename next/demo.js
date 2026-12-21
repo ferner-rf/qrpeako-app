@@ -1,0 +1,134 @@
+// Simulated board: the same frames as the real one (docs/usb-protocol.md), nine bands, telemetry of STATUS version 6 and
+// stations that answer in FT8 / FT4, so that a whole contact can be tried without a radio. Nothing is transmitted.
+import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT } from './proto.js?v=460d864';
+/* global FT8, FT4 */
+function loPlan(wanted, cur, forceRef = 0) {   // firmware/src/clocks/lo_plan.c rule, 25 MHz crystal
+  const X = 25e6, lo = 3000, hi = 38000, centre = (lo + hi) / 2;
+  const evalS = s => { const f = X * s.fb / (s.r * s.p1 * s.p2 * 2 * s.n); return { ...s, f, off: wanted - f, vco: X * s.fb / s.r }; };
+  if (cur) { const e = evalS(cur); if (Math.abs(e.off) >= lo && Math.abs(e.off) <= hi && (!forceRef || cur.r === forceRef)) return e; }
+  let best = null;
+  const better = (a, b) => a.r !== b.r ? a.r < b.r : a.fb !== b.fb ? a.fb > b.fb :
+    Math.abs(Math.abs(a.off) - centre) !== Math.abs(Math.abs(b.off) - centre) ? Math.abs(Math.abs(a.off) - centre) < Math.abs(Math.abs(b.off) - centre) :
+    a.f !== b.f ? a.f < b.f : a.n < b.n;
+  for (let r = 1; X / r >= 5e6; r++) {
+    if (forceRef && r !== forceRef) continue;
+    for (let fb = 16; fb <= 320; fb++) {
+      const vco = X * fb / r; if (vco < 750e6 || vco > 1600e6) continue;
+      for (let p1 = 1; p1 <= 7; p1++) for (let p2 = 1; p2 <= p1; p2++) {
+        const out = vco / (p1 * p2); if (out > 150e6) continue;
+        const n0 = Math.max(1, Math.ceil(out / (2 * (wanted + hi)))), n1 = Math.min(63, Math.floor(out / (2 * (wanted - hi))));
+        for (let n = n0; n <= n1; n++) {
+          const e = evalS({ r, fb, p1, p2, n });
+          if (Math.abs(e.off) < lo || Math.abs(e.off) > hi) continue;
+          if (!best || better(e, best)) best = e;
+        }
+      }
+    }
+  }
+  return best;
+}
+// name, edges, FT8 dial, FT4 dial, voice, simulated SWR
+const BANDS = [['80m', 3500000, 3800000, 3573000, 3575000, 3690000, 7.5], ['60m', 5351500, 5366500, 5357000, 5357000, 5354000, 4.1],
+  ['40m', 7000000, 7200000, 7074000, 7047500, 7090000, 1.3], ['30m', 10100000, 10150000, 10136000, 10140000, 0, 2.4], ['20m', 14000000, 14350000, 14074000, 14080000, 14285000, 1.4],
+  ['17m', 18068000, 18168000, 18100000, 18104000, 18130000, 2.6], ['15m', 21000000, 21450000, 21074000, 21140000, 21285000, 1.5], ['12m', 24890000, 24990000, 24915000, 24919000, 24950000, 3.4],
+  ['10m', 28000000, 29700000, 28074000, 28180000, 28360000, 1.2]];
+const CALLS = [['DL1ABC', 'JO62'], ['F5ABC', 'JN18'], ['G4XYZ', 'IO91'], ['K1ABC', 'FN42'], ['JA1ABC', 'PM95'], ['SP9ABC', 'JO90'], ['EA3ABC', 'JN11'], ['VK2XYZ', 'QF56'], ['OH2ABC', 'KP20'], ['PY2ABC', 'GG66']];
+
+export function startDemo(push) {
+  const dec = new TextDecoder(), enc = new TextEncoder(), N = 1024, bin = 93750 / N;
+  const st = { wanted: 14074000, mode: 1, filter: 0, lo: null, seq: 0, tx: 0, reason: 0, txT0: 0, ka: 0, src: 1, level: 0.9, audio: null, temp: 31, digi: 'FT8', text: '', reply: null, call: '-', grid: '-' };
+  st.lo = loPlan(st.wanted, null);
+  const band = () => BANDS.findIndex(b => st.wanted >= b[1] && st.wanted <= b[2]);
+  const end = r => { if (st.tx) { st.tx = 3; st.reason = r; setTimeout(() => { st.tx = 0; }, 30); } };
+  const text = t => push(T_TEXT, enc.encode(t), 1);
+  let rnd = 1; const rand = () => { rnd = (rnd * 1664525 + 1013904223) >>> 0; return rnd / 4294967296; };
+
+  function frame() {
+    const t = performance.now() / 1000, p = new Float64Array(N), fLo = st.lo.f, b = BANDS[band()];
+    for (let k = 0; k < N; k++) p[k] = 10 ** ((-120 + 3 * Math.exp(-Math.abs(k - N / 2) * bin / 2500)) / 10) * (0.4 + 0.6 * -Math.log(rand() + 1e-9));
+    const add = (f, w, db) => { const c = (f - fLo) / bin + N / 2, s = Math.max(w / bin, 0.9); for (let k = Math.max(0, Math.floor(c - 3 * s)); k <= Math.min(N - 1, c + 3 * s); k++) p[k] += 10 ** (db / 10) * Math.exp(-2 * ((k - c) / s) ** 2); };
+    if (b) {
+      for (let i = 0; i < 9; i++) if (Math.floor(t / 15 + i) % 2) add(b[3] + 300 + i * 290, 50, -95 + 18 * Math.sin(i * 1.7));
+      if (b[5]) [[-26e3, -88], [-11e3, -76], [0, -70], [8e3, -92], [21e3, -80]].forEach(([o, db], j) => {
+        if (Math.sin(t / 2.1 + j * 2) > -0.4) for (let k = 0; k < 5; k++) add(b[5] + o + (b[5] < 1e7 && b[0] !== '60m' ? -1 : 1) * (400 + k * 450), 200, db - k * 3 + 9 * Math.sin(t * 9 + k * 2 + j)); });
+    }
+    if (st.tx === 2) { if (performance.now() - st.ka > 1500) end(2); else if (performance.now() - st.txT0 > 180000) end(3); }
+    const u = new Uint8Array(36 + N), v = new DataView(u.buffer);
+    v.setUint32(0, ++st.seq, true); v.setBigInt64(4, BigInt(Math.round(fLo * 1000)), true); v.setBigInt64(12, BigInt(st.wanted), true);
+    v.setFloat32(20, bin, true); v.setFloat32(24, -140, true); v.setFloat32(28, 0.5, true); v.setUint16(32, N, true);
+    for (let k = 0; k < N; k++) u[36 + k] = Math.max(0, Math.min(255, Math.round((10 * Math.log10(p[k]) + 140) * 2)));
+    push(T_SPECTRUM, u);
+    if (st.seq % 5) return;
+    const s = new Uint8Array(172), w = new DataView(s.buffer), on = st.tx === 2, swr = b ? b[6] : 1, pw = on ? 5 * st.level ** 2 * (0.97 + 0.03 * rand()) : 0;
+    st.temp += ((on ? 58 : 31) - st.temp) * 0.004;
+    w.setBigInt64(0, BigInt(st.wanted), true); w.setBigInt64(8, BigInt(Math.round(fLo * 1000)), true); w.setBigInt64(16, BigInt(Math.round((st.wanted - fLo) * 1000)), true);
+    s.set([st.mode, 0, 1, band() + 1, 1, 0, 0, 6], 24);
+    w.setFloat32(68, 0.8, true); w.setFloat32(76, st.temp, true); w.setFloat32(80, on ? -8 : -120, true); w.setFloat32(84, on ? -14 : -120, true);
+    s[105] = st.tx; s[106] = st.reason; s[107] = st.tx ? st.src : 0; w.setUint32(108, st.tx ? performance.now() - st.txT0 : 0, true); w.setUint16(112, 180, true); s[115] = 100;
+    w.setUint32(116, on ? 720 : 0, true); s[132] = st.filter; w.setUint16(134, 600, true); w.setBigInt64(136, BigInt(Math.round(performance.now() * 1000)), true);
+    s[144] = 3; w.setUint16(146, 3 | (on ? 28 : 0), true);
+    [5.08 - 0.12 * pw / 5 * 2 + 0.01 * rand(), on ? 16.7 : 0, on ? 0.25 + 0.36 * pw : 0, pw, on ? swr : 0, 1].forEach((x, i) => w.setFloat32(148 + 4 * i, x, true));
+    push(T_STATUS, s);
+  }
+
+  // receive audio: noise, five stations per slot and the answer of the station we work
+  function slotAudio(slot, len) {
+    const lib = st.digi === 'FT4' ? FT4 : FT8, S = len / 12000, k = Math.floor(slot / S), buf = new Float32Array(len), msgs = [];
+    for (let j = 0; j < 6; j++) {
+      const [a, g] = CALLS[(k + 3 * j) % 10], b = CALLS[(k + 3 * j + 4) % 10][0];
+      if (st.reply && (a === st.reply.call || b === st.reply.call)) continue;
+      msgs.push([j % 3 === 2 ? `${b} ${a} -${String(8 + j * 2).padStart(2, '0')}` : `CQ ${a} ${g}`, 450 + 390 * j + (k % 4) * 20, -4 - 3 * j]);
+    }
+    if (st.reply) { msgs.push([st.reply.text, st.reply.f, -6]); st.reply = null; }
+    for (const [m, f, snr] of msgs) {
+      const e = lib.encode(m); if (!e) continue;
+      const w = lib.synth(e.tones, f, Math.sqrt(2 * 1e-4 / 3 * 2500 / 6000 * 10 ** (snr / 10)));
+      for (let i = 0; i < w.length && 6000 + i < len; i++) buf[6000 + i] += w[i];
+    }
+    return buf;
+  }
+  function audioFrames() {
+    const A = st.audio, due = Math.floor((performance.now() - A.t0) * 12), S = st.digi === 'FT4' ? 7.5 : 15;
+    while (due - A.idx >= 96) {
+      const n = Math.min(192, due - A.idx), pl = new Uint8Array(8 + 2 * n), v = new DataView(pl.buffer);
+      v.setUint32(0, A.idx, true); v.setUint16(4, n, true);
+      for (let i = 0; i < n; i++, A.idx++) {
+        const t = A.w0 + A.idx / 12000, slot = Math.floor(t / S) * S;
+        if (!A.cur || A.cur.slot !== slot || A.cur.S !== S) A.cur = { slot, S, buf: slotAudio(slot, S * 12000) };
+        v.setInt16(8 + 2 * i, Math.round(32767 * Math.max(-1, Math.min(1, (A.cur.buf[Math.floor((t - slot) * 12000)] || 0) + 0.01 * (rand() + rand() + rand() - 1.5)))), true);
+      }
+      push(T_AUDIO, pl);
+    }
+  }
+  // what the other station sends after our transmission
+  function answerTo(m) {
+    const w = m.split(' '), my = w[0] === 'CQ' ? w[1] : w[1], his = w[0] === 'CQ' ? 'OK1ABC' : w[0], x = w[2] || '';
+    const r = w[0] === 'CQ' ? 'JO70' : /^[+-]/.test(x) ? 'R-12' : /^R[+-]/.test(x) ? 'RR73' : x === 'RR73' ? '73' : x === '73' ? '' : '-11';
+    if (r) st.reply = { call: his, text: `${my} ${his} ${r}`, f: 2650 };
+  }
+  function handle(line) {
+    const a = line.trim().split(/\s+/), k = a.slice(0, 2).join(' ');
+    if (a[0] === 'tune') { if (st.tx) return text('refused: transmitting\n'); const f = +a[1], lo = loPlan(f, st.lo); if (!lo) return text('no LO setting in the window\n'); st.wanted = f; st.lo = lo; text(`tuned ${f} Hz\n`); }
+    else if (a[0] === 'mode') { st.mode = { iq: 0, usb: 1, lsb: 2, cw: 3, am: 4 }[a[1]] ?? st.mode; text(`mode ${a[1]}\n`); }
+    else if (a[0] === 'filter') { st.filter = Math.max(0, ['2.8k', '2.4k', '1.8k'].indexOf(a[1])); text(`filter ${a[1]}\n`); }
+    else if (a[0] === 'caps') text('caps: board 3 tx on bands ' + BANDS.map((b, i) => `${i + 1}:${b[0]}:${b[1]}:${b[2]}`).join(' ') + '\n');
+    else if (a[0] === 'station') { if (a[1] === 'call' || a[1] === 'grid') st[a[1]] = a[2]; if (a[1] === 'power') st.level = +a[2]; text(`station: call ${st.call} grid ${st.grid} power ${st.level.toFixed(2)} ft8hz 1500 xtal +0.00\n`); }
+    else if (k === 'txb limit') st.level = +a[2];
+    else if (k === 'stream audio') { clearInterval(st.audio && st.audio.timer); st.audio = null; if (a[2] === 'on') { st.audio = { t0: performance.now(), w0: Date.now() / 1000, idx: 0 }; st.audio.timer = setInterval(audioFrames, 10); } }
+    else if (k === 'ptt ka') st.ka = performance.now();
+    else if (k === 'ptt on' || k === 'demo cat') {
+      const b = BANDS[band()], edge = st.wanted + (st.mode === 2 ? -3000 : 3000), r = st.tx ? 'busy' : !b || edge < b[1] || edge > b[2] ? 'outside band' : b[6] > 3 ? 'fault' : '';
+      if (!r) { st.tx = 1; st.src = k === 'ptt on' ? 1 : 2; st.reason = 0; st.txT0 = st.ka = performance.now(); if (st.src === 2) st.ka += 1e9; setTimeout(() => { if (st.tx === 1) st.tx = 2; }, 47); }
+      text(`ptt on: ${r || 'ok'}\n`);
+    } else if (k === 'ptt off' || k === 'tx off') { if (k === 'tx off' || st.src === 1) end(1); }
+    else if (a[0] === 'stream' || a[0] === 'xtal') return;
+    else text(line === 'help' ? 'Demo: tune, mode, filter, caps, station, ptt on|off\n' : `(demo) ${line}: not simulated\n`);
+  }
+  const timer = setInterval(frame, 1000 / 23);
+  return {
+    kind: 'demo',
+    hint(x) { if (x.mode) st.digi = x.mode; if (x.sent) answerTo(x.sent); },     // what the board would hear on the air
+    send: async (type, bytes) => { if (type === T_CMD) { const l = dec.decode(bytes); setTimeout(() => handle(l), 5); } },
+    close: async () => { clearInterval(timer); clearInterval(st.audio && st.audio.timer); },
+  };
+}
