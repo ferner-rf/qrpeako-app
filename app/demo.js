@@ -1,6 +1,6 @@
 // Simulated board: the same frames as the real one (docs/usb-protocol.md), nine bands, telemetry of STATUS version 6 and
 // stations that answer in FT8 / FT4, so that a whole contact can be tried without a radio. Nothing is transmitted.
-import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT } from './proto.js?v=e55920a';
+import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT } from './proto.js?v=3d209f7';
 /* global FT8, FT4, CW, WSPR */
 function loPlan(wanted, cur, forceRef = 0) {   // firmware/src/clocks/lo_plan.c rule, 25 MHz crystal
   const X = 25e6, lo = 3000, hi = 38000, centre = (lo + hi) / 2;
@@ -127,6 +127,14 @@ export function startDemo(push) {
     const r = w[0] === 'CQ' ? 'JO70' : /^[+-]/.test(x) ? 'R-12' : /^R[+-]/.test(x) ? 'RR73' : x === 'RR73' ? '73' : x === '73' ? '' : '-11';
     if (r) st.reply = { call: his, text: `${my} ${his} ${r}`, f: 2650 };
   }
+  // antenna: a series resonance per band; the lowest SWR is the one of the table
+  const vna = { q: [], n: 0, total: 0, at: 0 };
+  function gamma(f) { const i = BANDS.findIndex(b => f >= b[1] && f <= b[2]), b = BANDS[i], f0 = (b[1] + b[2]) / 2 * (1 + [0, 0, -0.008, 0, 0.004, 0, 0.03, 0, -0.012][i]), r = b[6], x = 40 * (f / f0 - f0 / f), d = (r + 1) ** 2 + x * x; return [((r - 1) * (r + 1) + x * x) / d, 2 * x / d]; }
+  function vnaRead() {
+    const due = Math.min(vna.total, Math.floor((performance.now() - vna.at) / 40)); let out = '', n = 0;
+    while (vna.n < due && n++ < 20) { const f = vna.q[vna.n++], [re, im] = gamma(f); out += `P ${f} 1 ${(re + 0.004 * (rand() - 0.5)).toFixed(5)} ${(im + 0.004 * (rand() - 0.5)).toFixed(5)} 0.0040 0\n`; }
+    text(`VNAR ${vna.n < vna.total || n ? 1 : 0} ${vna.n} ${vna.total} 0\n${out}`);
+  }
   function handle(line) {
     const a = line.trim().split(/\s+/), k = a.slice(0, 2).join(' ');
     if (a[0] === 'tune') { if (st.tx) return text('refused: transmitting\n'); const f = +a[1], lo = loPlan(f, st.lo); if (!lo) return text('no LO setting in the window\n'); st.wanted = f; st.lo = lo; text(`tuned ${f} Hz\n`); }
@@ -149,6 +157,8 @@ export function startDemo(push) {
       if (!r) { st.tx = 1; st.src = k === 'ptt on' ? 1 : 2; st.reason = 0; st.txT0 = st.ka = performance.now(); if (st.src === 2) st.ka += 1e9; setTimeout(() => { if (st.tx === 1) st.tx = 2; }, 47); }
       text(`ptt on: ${r || 'ok'}\n`);
     } else if (k === 'ptt off' || k === 'tx off') { if (k === 'tx off') { clearTimeout(st.cwt); st.cwtx = 0; } if (k === 'tx off' || st.src === 1) end(1); }
+    else if (k === 'vna sweep') { if (st.tx) return text('TX active\n'); vna.q = []; for (let f = +a[2]; f <= +a[3]; f += +a[4]) vna.q.push(f); Object.assign(vna, { n: 0, total: vna.q.length, at: performance.now() }); text(`vna sweep: ${vna.total} points, about 1 s\n`); }
+    else if (k === 'vna read') vnaRead(); else if (k === 'vna abort') { vna.total = vna.n; }
     else if (a[0] === 'wspr') { text('wspr load: ok\n'); }
     else if (a[0] === 'stream' || a[0] === 'xtal') return;
     else text(line === 'help' ? 'Demo: tune, mode, filter, caps, station, ptt on|off\n' : `(demo) ${line}: not simulated\n`);

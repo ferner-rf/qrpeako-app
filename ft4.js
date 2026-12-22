@@ -95,11 +95,12 @@ const NBIG = 131072, NSMALL = 4096, FS2 = FS * NSMALL / NBIG, SPS2 = NSPS * FS2 
 // 120 Hz flat + 2 x 30 Hz raised-cosine taper x 3/8)
 const BB_NOISE = SPS2 * FS2 / (120 + 2 * 30 * 3 / 8);
 
+const X = { hann: 0.25, cand: 200, passes: 6, stall: 6, win: 2, peaks: 2, minSync: 2, osd2: 32 };
 function coarse(audio, fmin, fmax, maxCand) {
   const N = 2048, hop = NSPS / 2, nfr = Math.floor((audio.length - NSPS) / hop) + 1;
   const df = FS / N, bmax = Math.ceil((fmax + 4 * TONE_HZ) / df) + 2, P = [];
   const win = new Float64Array(NSPS);
-  for (let i = 0; i < NSPS; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 0.5) / NSPS);
+  for (let i = 0; i < NSPS; i++) win[i] = 1 - X.hann - X.hann * Math.cos(2 * Math.PI * (i + 0.5) / NSPS);
   const re = new Float64Array(N), im = new Float64Array(N);
   for (let f = 0; f < nfr; f++) {
     re.fill(0); im.fill(0);
@@ -112,26 +113,27 @@ function coarse(audio, fmin, fmax, maxCand) {
   const off = [0, 1, 2, 3].map(k => Math.round(k * TONE_HZ / df));
   const raw = [];
   const b0min = Math.max(1, Math.floor(fmin / df)), b0max = Math.min(bmax - off[3] - 1, Math.ceil(fmax / df));
-  const t0min = -10, t0max = nfr - 2 * (NSYM - 2) - 1 + 10;
+  const t0min = -Math.round(0.8 * FS / hop), t0max = nfr - 2 * (NSYM - 2) - 1 + 24;
   const sc = new Float64Array(t0max - t0min + 1);
   for (let b0 = b0min; b0 <= b0max; b0++) {
     for (let t0 = t0min; t0 <= t0max; t0++) {
-      let sig = 0, all = 0;
+      let sig = 0, all = 0, share = 0, ns = 0;
       for (let i = 0; i < 16; i++) {
         const fr = t0 + 2 * SYNC_SYMS[i];
         if (fr < 0 || fr >= nfr) continue;
         const row = P[fr];
-        sig += row[b0 + off[SYNC_TONE[i]]];
-        for (let j = 0; j < 4; j++) all += row[b0 + off[j]];
+        const v = row[b0 + off[SYNC_TONE[i]]], sum = row[b0 + off[0]] + row[b0 + off[1]] + row[b0 + off[2]] + row[b0 + off[3]];
+        sig += v; all += sum; share += v / (sum + 1e-30); ns++;
       }
       const noise = (all - sig) / 3;
-      sc[t0 - t0min] = noise > 0 ? sig / noise : 0;
+      const m = share / ns;                                 // the same per symbol: a burst spoils only its symbol
+      sc[t0 - t0min] = noise > 0 && ns >= 8 ? Math.max(sig / noise, 3 * m / (1 - m + 1e-9)) : 0;
     }
     const peaks = [];
     for (let i = 0; i < sc.length; i++)
       if (sc[i] > 1.5 && (i === 0 || sc[i] >= sc[i - 1]) && (i === sc.length - 1 || sc[i] >= sc[i + 1])) peaks.push(i);
     peaks.sort((a, b) => sc[b] - sc[a]);
-    for (const i of peaks.slice(0, 2)) raw.push({ f0: b0 * df, b0, frame: i + t0min, score: sc[i] });
+    for (const i of peaks.slice(0, 3)) raw.push({ f0: b0 * df, b0, frame: i + t0min, score: sc[i] });
   }
   raw.sort((a, b) => b.score - a.score);
   const out = [];
@@ -203,29 +205,34 @@ SYNC_SYMS.forEach((sym, i) => { KNOWN[sym] = SYNC_TONE[i]; });
 KNOWN[0] = KNOWN[NSYM - 1] = 0;
 const DATA_INDEX = new Int16Array(NSYM).fill(-1);       // symbol -> data symbol number
 DATA_SYMS.forEach((sym, k) => { DATA_INDEX[sym] = k; });
-// 174 LLRs (> 0: bit 0) from groups of L symbols over symbols 1 ... 103, normalised to rms 2.83
-function bitMetrics(x, L) {
+// 174 LLRs (> 0: bit 0) from groups of L symbols over symbols 1 ... 103, normalised to rms 2.83; each: every group
+// relative to its largest sum (against bursts of others), otherwise strong groups count more (against gaps)
+const best = new Float64Array(24), sumRe = new Float64Array(7), sumIm = new Float64Array(7), pick = new Int8Array(6);
+function bitMetrics(x, L, each = true) {
   const llr = new Float64Array(174);
   for (let s0 = 1; s0 < NSYM - 1; s0 += L) {
-    const n = Math.min(L, NSYM - 1 - s0), opts = [];
-    for (let j = 0; j < n; j++) opts.push(KNOWN[s0 + j] >= 0 ? [KNOWN[s0 + j]] : [0, 1, 2, 3]);
-    const best0 = new Float64Array(2 * n), best1 = new Float64Array(2 * n), t = new Int8Array(n);
-    const walk = (j, re, im) => {
-      if (j === n) {
-        const m = Math.hypot(re, im);
-        for (let q = 0; q < n; q++) {
-          const v = INV_GRAY[t[q]];
-          for (let b = 0; b < 2; b++) if ((v >> (1 - b)) & 1) { if (m > best1[2 * q + b]) best1[2 * q + b] = m; } else if (m > best0[2 * q + b]) best0[2 * q + b] = m;
-        }
-        return;
-      }
-      for (const k of opts[j]) { t[j] = k; const o = (s0 + j) * 8 + 2 * k; walk(j + 1, re + x[o], im + x[o + 1]); }
-    };
-    walk(0, 0, 0);
-    let mx = 0; for (let q = 0; q < 2 * n; q++) mx = Math.max(mx, best0[q], best1[q]);
-    for (let q = 0; q < n; q++) {
-      const k = DATA_INDEX[s0 + q];
-      if (k >= 0) for (let b = 0; b < 2; b++) llr[2 * k + b] = (best0[2 * q + b] - best1[2 * q + b]) / (mx + 1e-30);
+    const n = Math.min(L, NSYM - 1 - s0);
+    best.fill(0);                                            // largest |sum|^2 with tone k at place q of the group
+    // all tone sequences, depth first: sumRe / sumIm[q] are the sums of the first q symbols
+    let q = 0;
+    pick[0] = KNOWN[s0] >= 0 ? KNOWN[s0] : 0;
+    for (;;) {
+      const o = (s0 + q) * 8 + 2 * pick[q], re = sumRe[q] + x[o], im = sumIm[q] + x[o + 1];
+      if (q < n - 1) { q++; sumRe[q] = re; sumIm[q] = im; pick[q] = KNOWN[s0 + q] >= 0 ? KNOWN[s0 + q] : 0; continue; }
+      const m = re * re + im * im;
+      for (let g = 0; g < n; g++) { const b = 4 * g + pick[g]; if (m > best[b]) best[b] = m; }
+      while (q >= 0 && (KNOWN[s0 + q] >= 0 || pick[q] === 3)) q--;
+      if (q < 0) break;
+      pick[q]++;
+    }
+    let mx = 0; for (let b = 0; b < 4 * n; b++) mx = Math.max(mx, best[b]);
+    const norm = each ? Math.sqrt(mx) + 1e-30 : 1;
+    for (let g = 0; g < n; g++) {
+      const k = DATA_INDEX[s0 + g];
+      if (k < 0) continue;
+      const v = [0, 0, 0, 0]; for (let t = 0; t < 4; t++) v[INV_GRAY[t]] = Math.sqrt(best[4 * g + t]);
+      llr[2 * k] = (Math.max(v[0], v[1]) - Math.max(v[2], v[3])) / norm;
+      llr[2 * k + 1] = (Math.max(v[0], v[2]) - Math.max(v[1], v[3])) / norm;
     }
   }
   let ss = 0; for (const v of llr) ss += v * v;
@@ -234,32 +241,34 @@ function bitMetrics(x, L) {
   return llr;
 }
 
-function decodeCandidate(spec, c, hashes, stall) {
-  const bb = baseband(spec, c.f0);
-  const fOff = c.f0 + 1.5 * TONE_HZ - bb.fc;
-  let best = { s: -1 }, i00 = Math.round(c.frame * (NSPS / 2) * FS2 / FS);
-  for (let di = -10; di <= 10; di += 2)                     // coarse: 2 samples (5.3 ms), 1.5 Hz
-    for (let dfo = -4.5; dfo <= 4.51; dfo += 1.5) {
-      const s = syncScore(bb, i00 + di, fOff + dfo);
-      if (s > best.s) best = { s, i0: i00 + di, dfo: fOff + dfo };
-    }
-  for (const [st, fs] of [[1, 0.75], [1, 0.375], [0, 0.19], [0, 0.1]]) {   // fine: the 4-symbol sums need the phase
-    const c0 = best;
-    for (let di = -st; di <= st; di++)
-      for (let k = -1; k <= 1; k++) {
-        if (!di && !k) continue;
-        const s = syncScore(bb, c0.i0 + di, c0.dfo + k * fs);
-        if (s > best.s) best = { s, i0: c0.i0 + di, dfo: c0.dfo + k * fs };
-      }
+// Sync for time and frequency: the 4 tones of each sync array added in phase, scanned over small frequency offsets
+// (see syncPhase in ft8.js); 4 symbols are only 0.19 s, so the frequency is good to about 0.5 Hz
+function syncPhase(bb, i0, dfo, range, step) {
+  const t = toneTab(dfo), bre = bb.re, bim = bb.im, re = new Float64Array(16), im = new Float64Array(16);
+  for (let si = 0; si < 16; si++) {
+    const base = i0 + SPS2 * SYNC_SYMS[si], n0 = Math.max(0, -base), n1 = Math.min(SPS2, NSMALL - base), o = SYNC_TONE[si] * SPS2;
+    let x = 0, y = 0;
+    for (let n = n0; n < n1; n++) { const c = t[(o + n) * 2], sn = t[(o + n) * 2 + 1], r = bre[base + n], i = bim[base + n]; x += r * c + i * sn; y += i * c - r * sn; }
+    re[si] = x; im[si] = y;
   }
-  if (best.s < 2) return null;
-  // complex tone amplitudes of all symbols; bit metrics over 1, 2 and 4 symbols (multi-symbol: the tones
-  // of a group summed coherently - with h = 1 the phase runs on across a symbol boundary - for every
-  // tone combination, the sync symbols held at their known tone); LDPC on each until one decodes
-  const all = toneAmps(bb, best.i0, best.dfo, ALL_SYMS);
-  // each symbol's DFT starts its phase at the symbol start: turn them to one time axis (tone k advances
-  // 2 pi ((k - 1.5) + dfo / 20.833) per symbol, the k x 2 pi drop out)
-  const th = 2 * Math.PI * (-1.5 + best.dfo / TONE_HZ);
+  const ns = Math.round(range / step);
+  let coh = -1, d = 0;
+  for (let e = -ns; e <= ns; e++) {
+    const w = 2 * Math.PI * (-1.5 + (Math.round(dfo * 100) / 100 + e * step) / TONE_HZ), cw = Math.cos(w), sw = Math.sin(w);
+    let p = 0;
+    for (let g = 0; g < 16; g += 4) {
+      let x = 0, y = 0, c = 1, sn = 0;
+      for (let q = g; q < g + 4; q++) { x += re[q] * c + im[q] * sn; y += im[q] * c - re[q] * sn; const h = c * cw - sn * sw; sn = sn * cw + c * sw; c = h; }
+      p += x * x + y * y;
+    }
+    if (p > coh) { coh = p; d = e * step; }
+  }
+  return { coh, dfo: dfo + d, i0 };
+}
+// tone amplitudes of all symbols on one time axis: each symbol's DFT starts its phase at the symbol start (tone k
+// advances 2 pi ((k - 1.5) + dfo / 20.833) per symbol, the k x 2 pi drop out)
+function allAmps(bb, i0, dfo) {
+  const all = toneAmps(bb, i0, dfo, ALL_SYMS), th = 2 * Math.PI * (-1.5 + Math.round(dfo * 100) / 100 / TONE_HZ);
   for (let sym = 0; sym < NSYM; sym++) {
     const c = Math.cos(th * sym), sn = Math.sin(th * sym);
     for (let k = 0; k < 4; k++) {
@@ -267,23 +276,82 @@ function decodeCandidate(spec, c, hashes, stall) {
       all[o] = re * c + im * sn; all[o + 1] = im * c - re * sn;
     }
   }
-  let d = null;
-  let m4 = null;
-  for (const L of [1, 2, 4]) {
-    const m = bitMetrics(all, L);
-    d = FT8.ldpcDecode(m, 40, stall);
-    if (d) break;
-    if (L === 2) m4 = m;
+  return all;
+}
+// time and frequency of a decoded signal from all its tones (blocks of 12 added in phase), for subtract()
+function fitKnown(bb, i0, dfo, tones) {
+  const W = 2 * Math.PI / TONE_HZ, es = [-1.2, -0.9, -0.6, -0.3, 0, 0.3, 0.6, 0.9, 1.2];
+  const P = [-2, -1, 0, 1, 2].map(d => {
+    const a = allAmps(bb, i0 + d, dfo);
+    return es.map(e => {
+      let p = 0;
+      for (let s = 0; s < NSYM; s += 12) {
+        let x = 0, y = 0;
+        for (let q = s; q < Math.min(NSYM, s + 12); q++) { const k = q * 8 + 2 * tones[q], c = Math.cos(W * e * (q - s)), sn = Math.sin(W * e * (q - s)); x += a[k] * c + a[k + 1] * sn; y += a[k + 1] * c - a[k] * sn; }
+        p += x * x + y * y;
+      }
+      return p;
+    });
+  });
+  const top = (a, b, c) => { const d = a - 2 * b + c; return d < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / d)) : 0; };
+  let bi = 2, bk = 4;
+  P.forEach((row, i) => row.forEach((p, k) => { if (p > P[bi][bk]) { bi = i; bk = k; } }));
+  return { i0: i0 + bi - 2 + (bi > 0 && bi < 4 ? top(P[bi - 1][bk], P[bi][bk], P[bi + 1][bk]) : 0),
+           dfo: Math.round(dfo * 100) / 100 + es[bk] + (bk > 0 && bk < 8 ? 0.3 * top(P[bi][bk - 1], P[bi][bk], P[bi][bk + 1]) : 0) };
+}
+// what can be assumed (FT8.assume), as sent: scrambled
+function assume(text, answer) {
+  const k = FT8.assume(text, answer);
+  if (k) for (let i = 0; i < 77; i++) if (RVEC[i]) k[i] = -k[i];
+  return k;
+}
+const AP_CQ = assume('CQ K1ABC FN42', false);
+// bit metrics in the order tried: [symbols per group, each]; index 1 is the one the memory compares with
+let METRICS = [[1, true], [6, false]];
+
+function decodeCandidate(spec, c, hashes, stall, mine, peaks) {
+  const bb = baseband(spec, c.f0), fOff = c.f0 + 1.5 * TONE_HZ - bb.fc, i00 = Math.round(c.frame * (NSPS / 2) * FS2 / FS), grid = [];
+  for (let di = -10; di <= 10; di += 2) for (let dfo = -4; dfo <= 4; dfo += 2) grid.push(syncPhase(bb, i00 + di, fOff + dfo, 1, 0.5));
+  grid.sort((a, b) => b.coh - a.coh);
+  const second = peaks > 1 && grid.find(g => g.coh > 0.5 * grid[0].coh && (Math.abs(g.i0 - grid[0].i0) > 4 || Math.abs(g.dfo - grid[0].dfo) > 2.5));
+  let fail = null;
+  for (const start of second ? [grid[0], second] : [grid[0]]) {
+    const d = decodeAt(spec, bb, start, hashes, stall, mine);
+    if (d && !d.fail) return d;
+    if (d && (!fail || d.sync > fail.sync)) fail = d;
   }
-  // belief propagation failed on all three: OSD on the 2-symbol metrics (CRC-14 below is its check)
-  if (!d && best.s >= 2) { const o = FT8.osdDecode(m4, 32); if (o) d = { bits: o.bits, iters: 0 }; }
-  if (!d) return null;
-  const rx77 = d.bits.subarray(0, 77), crc = FT8.crc14(rx77);
-  for (let i = 0; i < 14; i++) if (crc[i] !== d.bits[77 + i]) return null;
+  return fail;
+}
+function decodeAt(spec, bb, best, hashes, stall, mine) {
+  for (const [rg, st] of [[0.6, 0.2], [0.2, 0.1]]) { const b = best; best = { coh: -1 }; for (let di = -1; di <= 1; di++) { const r = syncPhase(bb, b.i0 + di, b.dfo, rg, st); if (r.coh > best.coh) best = r; } }
+  best.s = syncScore(bb, best.i0, best.dfo);
+  if (best.s < 1.6) return null;
+  const all = allAmps(bb, best.i0, best.dfo), llrs = [];
+  let d = null;
+  for (const [L, each] of METRICS) {
+    const m = bitMetrics(all, L, each);
+    llrs.push(m);
+    if ((d = FT8.ldpcDecode(m, 40, stall))) break;
+  }
+  // belief propagation failed on all: OSD, then with "CQ" or the user's call assumed (thresholds as in ft8.js)
+  if (!d && best.s >= X.minSync) for (const m of llrs) {
+    const o = FT8.osdDecode(m, X.osd2);
+    if (!o || !FT8.crcOk(o.bits)) continue;
+    const sure = FT8.sureOf(FT8.agreement(m, o.bits), best.s);
+    if (sure >= FT8.X.sure) { d = { bits: o.bits, iters: 0, sure, how: 'osd' }; break; }
+  }
+  if (!d) d = FT8.assumed(llrs, best.s, stall, mine, AP_CQ);
+  if (!d) return { fail: true, freq: bb.fc - 1.5 * TONE_HZ + best.dfo, dt: best.i0 / FS2 - T0, sync: best.s, llrs, bb, i0: best.i0, dfo: best.dfo, all };
+  return finish(spec, bb, best, all, d, hashes);
+}
+// codeword -> message, SNR, exact time and frequency; null if it is not a message
+function finish(spec, bb, best, all, d, hashes) {
+  const rx77 = d.bits.subarray(0, 77);
+  if (!FT8.crcOk(d.bits)) return null;
   const bits77 = scramble(rx77);
   if (bits77.every(x => x === 0)) return null;
   const text = FT8.unpack77(bits77, hashes);
-  if (text === null) return null;
+  if (text === null || (d.how && d.how !== 'expected' && !FT8.helpedOk(text, bits77))) return null;
   const tones = symbols(d.bits);
   let ps = 0, pn = 0;
   DATA_SYMS.forEach(sym => { for (let k = 0; k < 4; k++) { const p = all[sym * 8 + 2 * k] ** 2 + all[sym * 8 + 2 * k + 1] ** 2; if (k === tones[sym]) ps += p; else pn += p; } });
@@ -295,7 +363,8 @@ function decodeCandidate(spec, c, hashes, stall) {
   for (let i = 8; i < nAudio; i++) if (i < a0 || i >= a1) { qn += bb.re[i] ** 2 + bb.im[i] ** 2; cnt++; }
   if (cnt >= 200) pn = Math.min(pn, qn / cnt * BB_NOISE);
   const snr = Math.max(-24, Math.round(10 * Math.log10(Math.max(1e-6, ps - pn) / (pn * 2500 / TONE_HZ))));
-  return { text, freq: c.f0 + (best.dfo - fOff), dt: best.i0 / FS2 - T0, snr, iters: d.iters, sync: best.s, tones, bits77 };
+  Object.assign(best, fitKnown(bb, best.i0, best.dfo, tones));
+  return { text, freq: bb.fc - 1.5 * TONE_HZ + best.dfo, dt: best.i0 / FS2 - T0, snr, iters: d.iters, sync: best.s, sure: d.sure, how: d.how, tones, bits77 };
 }
 
 // remove a decoded signal: complex envelope by mixing down with its known phase, averaged over a symbol
@@ -308,7 +377,7 @@ function subtract(audio, d) {
     if (k < 0 || k >= audio.length) continue;
     zr[i] = audio[k] * cs[i]; zi[i] = -audio[k] * sn[i];
   }
-  const half = NSPS / 2, cr = new Float64Array(n + 1), ci = new Float64Array(n + 1);
+  const half = Math.round(NSPS / 2 * X.win), cr = new Float64Array(n + 1), ci = new Float64Array(n + 1);
   for (let i = 0; i < n; i++) { cr[i + 1] = cr[i] + zr[i]; ci[i + 1] = ci[i] + zi[i]; }
   for (let i = 0; i < n; i++) {
     const k = start + i;
@@ -319,30 +388,49 @@ function subtract(audio, d) {
   }
 }
 
-// audio: Float32Array of one slot at 12 kS/s (up to 7.5 s, sample 0 = slot start); not modified
+// audio: Float32Array of one slot at 12 kS/s (up to 7.5 s, sample 0 = slot start); not modified. The options and the
+// order of the steps are those of decode() in ft8.js; opt.memory comes from newMemory(), opt.slot counts 7.5 s slots.
 function decode(audio, opt = {}) {
-  const fmin = opt.fmin || 150, fmax = opt.fmax || 3100, hashes = opt.hashes || null, passes = opt.passes || 2;
-  const t0 = Date.now(), work = Float32Array.from(audio.subarray(0, Math.min(audio.length, NBIG))), found = new Map();
-  let ncand = 0;
+  const fmin = opt.fmin || 150, fmax = opt.fmax || 3100, hashes = opt.hashes || null, passes = opt.passes || X.passes, stall = opt.stall || X.stall;
+  const t0 = Date.now(), work = Float32Array.from(audio.subarray(0, Math.min(audio.length, NBIG))), found = new Map(), mem = opt.memory || null;
+  const mine = opt.my ? assume(`${opt.my} K1ABC FN42`, true) : null;
+  let ncand = 0, failed = [], tried = [], fresh = [];
+  if (mem) { mem.my = opt.my || ''; mem.mine = mine; mem.start(opt.slot); }
+  const take = d => { if (d && !found.has(d.text)) { found.set(d.text, d); fresh.push(d); } };
   for (let pass = 0; pass < passes; pass++) {
-    const cands = coarse(work, fmin, fmax, opt.maxCand || 150);
-    ncand += cands.length;
+    const cands = coarse(work, fmin, fmax, (pass && opt.maxCand2) || opt.maxCand || X.cand);
     const re = new Float64Array(NBIG), im = new Float64Array(NBIG);
     re.set(work);
     FT8.fft(re, im);
-    const spec = { re, im, len: work.length }, fresh = [];
+    const spec = { re, im, len: work.length }, near = f => fresh.some(d => Math.abs(d.freq - f) < 150);
+    tried = tried.filter(t => !near(t.f0)); failed = failed.filter(f => !near(f.freq));
+    fresh = [];
     for (const c of cands) {
-      const d = decodeCandidate(spec, c, hashes, opt.stall || 99);
-      if (d && !found.has(d.text)) { found.set(d.text, d); fresh.push(d); }
+      if (tried.some(t => Math.abs(t.f0 - c.f0) < 0.1 && t.frame === c.frame)) continue;
+      ncand++;
+      const d = decodeCandidate(spec, c, hashes, stall, mine, opt.peaks || X.peaks);
+      if (d && !d.fail) { take(d); continue; }
+      tried.push(c); if (d) failed.push(d);
+    }
+    if (mem && (!fresh.length || pass === passes - 1)) for (const f of failed) {
+      if (f.asked) continue;
+      f.asked = true;
+      const d = FT8.remembered(f, mem, stall);
+      if (d) { const r = finish(spec, f.bb, { i0: f.i0, dfo: f.dfo, s: f.sync }, f.all, d, hashes); if (r) { f.done = true; take(r); } }
     }
     if (!fresh.length) break;
     for (const d of fresh) subtract(work, d);
+  }
+  if (mem) {
+    for (const f of failed) if (!f.done && f.sync >= FT8.X.minSync) mem.failed.push({ slot: mem.slot, freq: f.freq, dt: f.dt, llrs: f.llrs });
+    for (const d of found.values()) mem.heard.push({ slot: mem.slot, freq: d.freq, text: d.text });
   }
   const out = [...found.values()].sort((a, b) => a.freq - b.freq);
   out.ms = Date.now() - t0; out.candidates = ncand;
   return out;
 }
+const newMemory = () => new FT8.Memory(encode, AP_CQ);
 
-const FT4 = { encode, symbols, synth, decode, RVEC, SYNC, GRAY, NSYM, FS, NSPS, TONE_HZ, SLOT };
+const FT4 = { encode, symbols, synth, decode, newMemory, X, setMetrics: m => { METRICS = m; }, RVEC, SYNC, GRAY, NSYM, FS, NSPS, TONE_HZ, SLOT };
 if (typeof module !== 'undefined' && module.exports) module.exports = FT4; else root.FT4 = FT4;
 })(typeof self !== 'undefined' ? self : this);

@@ -663,9 +663,9 @@ function assume(text, answer) {
   return k;
 }
 const AP_CQ = assume('CQ K1ABC FN42', false);
-function assumed(llrs, sync, stall, mine) {
+function assumed(llrs, sync, stall, mine, cq = AP_CQ) {
   if (sync < 3) return null;
-  for (const known of mine ? [mine, AP_CQ] : [AP_CQ]) for (let m = 0; m < llrs.length; m++) {
+  for (const known of mine ? [mine, cq] : [cq]) for (let m = 0; m < llrs.length; m++) {
     const l = Float64Array.from(llrs[m], (v, i) => known[i] ? known[i] * 15 : v);
     let d = ldpcDecodeFast(l, 40, stall);
     if (!d) { const o = osdDecode(l, X.osd2); if (o) d = { bits: o.bits, iters: 0 }; }
@@ -679,7 +679,8 @@ function assumed(llrs, sync, stall, mine) {
 // ---- what earlier slots tell about this one. Memory: signals that were not readable (their soft bits), and the
 // stations heard with frequency and text. Slots are counted; stations send in every other one.
 class Memory {
-  constructor() { this.slot = -1; this.failed = []; this.heard = []; this.words = new Map(); }
+  // enc: text -> { codeword } of the mode; cq: its assumed bits (FT4 sends the message bits scrambled)
+  constructor(enc = encode, cq = AP_CQ) { this.enc = enc; this.cq = cq; this.slot = -1; this.failed = []; this.heard = []; this.words = new Map(); }
   start(slot) {
     if (slot < this.slot) { this.failed = []; this.heard = []; }
     this.slot = slot;
@@ -687,7 +688,7 @@ class Memory {
   }
   codeword(text) {
     let c = this.words.get(text);
-    if (c === undefined) { const e = encode(text); c = e ? e.codeword : null; if (this.words.size > 20000) this.words.clear(); this.words.set(text, c); }
+    if (c === undefined) { const e = this.enc(text); c = e ? e.codeword : null; if (this.words.size > 20000) this.words.clear(); this.words.set(text, c); }
     return c;
   }
   // texts that may follow on this frequency: the same again, and the next steps of contacts heard there
@@ -725,7 +726,7 @@ function remembered(f, mem, stall) {
     if (!d) { const o = osdDecode(sum, X.osd2); if (o) d = { bits: o.bits, iters: 0 }; }
     // the sum may show the older message while the station now sends the next one: this slot must fit too
     if (d && crcOk(d.bits) && score(d.bits) >= X.now) { const sure = sureOf(agreement(sum, d.bits), f.sync); if (sure >= X.sure) return { bits: d.bits, iters: d.iters, nsym: m + 1, sure, how: 'added' }; }
-    const c = assumed([sum], f.sync, stall, mem.mine); if (c && score(c.bits) >= X.now) return Object.assign(c, { how: 'added cq', nsym: m + 1 });
+    const c = assumed([sum], f.sync, stall, mem.mine, mem.cq); if (c && score(c.bits) >= X.now) return Object.assign(c, { how: 'added cq', nsym: m + 1 });
   }
   // 2. compared with the texts expected here
   let best = null, z1 = -9, z2 = -9;
@@ -763,10 +764,16 @@ function fitKnown(bb, i0, dfo, tones) {
 }
 // a call that can exist: helped decodes with another one are inventions
 const callOk = c => /^(?:[A-Z]|[A-Z]{2}|[2-9][A-Z]|[A-Z][2-9])\d[A-Z]{1,3}$/.test(c) && !/^(?:Q|[KNWGFIMRB]\d\d)/.test(c);
+// (also refused: rover calls and "R <locator>", both of North American contests, which random bits give half of the time)
 const plausible = text => {
-  if (text.startsWith('CQ ')) { const w = text.split(' '); return w.length <= 4 && callOk((w.length === 4 || (w.length === 3 && !/^[A-R]{2}\d\d$/.test(w[2])) ? w[2] : w[1]).replace(/\/[RP]$/, '')); }
-  const w = text.split(' '); return w.length <= 4 && w.slice(0, 2).every(c => c.startsWith('<') || callOk(c.replace(/\/[RP]$/, '')));
+  const w = text.split(' ');
+  if (w.length > 4 || /\/R\b| R [A-R]{2}\d\d$/.test(text)) return false;
+  if (w[0] !== 'CQ') return w.length <= 3 && w.slice(0, 2).every(c => c.startsWith('<') || callOk(c.replace(/\/P$/, '')));
+  return callOk((w.length === 4 || (w.length === 3 && !/^[A-R]{2}\d\d$/.test(w[2])) ? w[2] : w[1]).replace(/\/P$/, ''));
 };
+// messages with a call in full letters (type 4): random bits fill all its 11 places
+const plausible4 = text => !text.split(' ').some(c => c.replace(/[<>]/g, '').length > 10);
+const helpedOk = (text, bits77) => bits77[74] ? plausible4(text) : plausible(text);
 // one candidate -> decode or null
 function decodeCandidate(spec, c, hashes, stall, mine, mode) {
   const bb = baseband(spec, c.f0);
@@ -816,7 +823,7 @@ function finish(spec, bb, best, a, d, llrs, hashes) {
   for (let i = 0; i < 14; i++) if (crc[i] !== d.bits[77 + i]) return null;
   if (d.bits.every(x => x === 0)) return null;
   const text = unpack77(bits77, hashes);
-  if (text === null || (d.how && d.how !== 'expected' && bits77[74] === 0 && !plausible(text))) return null;
+  if (text === null || (d.how && d.how !== 'expected' && !helpedOk(text, bits77))) return null;
   // SNR in 2500 Hz: decoded tone power against the other tones (noise per 6.25 Hz bin)
   const tones = symbols(d.bits);
   let ps = 0, pn = 0;
@@ -917,7 +924,7 @@ function decode(audio, opt = {}) {
   return out;
 }
 
-const FT8 = { pack77, unpack77, crc14, encode174, symbols, synth, encode, hashCall, HashBook, Memory, stdCall6,
+const FT8 = { pack77, unpack77, crc14, encode174, symbols, synth, encode, hashCall, HashBook, Memory, remembered, assume, assumed, agreement, sureOf, crcOk, helpedOk, stdCall6,
               decode, ldpcDecode: ldpcDecodeFast, osdDecode, fft, setMetrics: (m, o) => { METRICS = m; OSD_METRICS = o; }, softBits, X,
               COSTAS, GRAY, COLS, GEN_BITS: genBits, NSYM, FS, NSPS, TONE_HZ };
 if (typeof module !== 'undefined' && module.exports) module.exports = FT8; else root.FT8 = FT8;

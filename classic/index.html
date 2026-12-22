@@ -468,10 +468,10 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
   <button id="mmute">Mute</button>
   <button id="mptt" class="ptt" aria-pressed="false">PTT</button>
 </div>
-<script src="../ft8.js?v=e55920a"></script>
-<script src="../ft4.js?v=e55920a"></script>
-<script src="../wspr.js?v=e55920a"></script>
-<script src="../cw.js?v=e55920a"></script>
+<script src="../ft8.js?v=3d209f7"></script>
+<script src="../ft4.js?v=3d209f7"></script>
+<script src="../wspr.js?v=3d209f7"></script>
+<script src="../cw.js?v=3d209f7"></script>
 <script>
 'use strict';
 // ---------------------------------------------------------------- protocol (docs/usb-protocol.md)
@@ -1384,13 +1384,13 @@ function ft8Tick() {
   }
   if (have < m.need) { $('ft8st').textContent = `slot ${hms(slot)}: only ${(have / 12000).toFixed(1)} s of audio, not decoded`; return; }
   if (!F.worker) {
-    F.worker = new Worker('../ft8worker.js?v=e55920a');
+    F.worker = new Worker('../ft8worker.js?v=3d209f7');
     F.worker.onmessage = e => ft8Result(e.data);
     F.worker.onerror = e => { F.busy = false; log('FT8 worker: ' + e.message); };
   }
   F.busy = true;
   // phones (touch screen): the faster setting, about half the CPU for ~3 % fewer decodes (ft8.js)
-  const fast = matchMedia('(pointer: coarse)').matches ? F.mode === 'FT8' ? { stall: 4, maxCand: 160, maxCand2: 100, passes: 5, peaks: 1 } : { stall: 6, maxCand2: 120 } : {};
+  const fast = matchMedia('(pointer: coarse)').matches ? F.mode === 'FT8' ? { stall: 4, maxCand: 160, maxCand2: 100, passes: 5, peaks: 1 } : { stall: 4, maxCand: 120, passes: 4, peaks: 1 } : {};
   F.worker.postMessage({ slot, mode: F.mode, audio, opt: Object.assign({ fmin: 150, fmax: 3100 }, fast) }, [audio.buffer]);
 }
 // sticky column headers of the decode / spot lists (first child of the list, kept on Clear)
@@ -2423,7 +2423,7 @@ function wsprTick() {
       if (have < 100 * 12000) $('wsprst').textContent = `period ${hm(period)}: only ${(have / 12000).toFixed(0)} s of audio, not decoded`;
       else {
         if (!WS.worker) {
-          WS.worker = new Worker('../wsprworker.js?v=e55920a');
+          WS.worker = new Worker('../wsprworker.js?v=3d209f7');
           WS.worker.onmessage = e => wsprResult(e.data);
           WS.worker.onerror = e => { WS.busy = false; log('WSPR worker: ' + e.message); };
         }

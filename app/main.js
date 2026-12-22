@@ -1,14 +1,15 @@
 // User interface (docs/app-concept.md): one mode choice sets everything, one main button, the board is the truth.
-import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=e55920a';
-import { txReasons, txStates } from './proto.js?v=e55920a';
-import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=e55920a';
-import { Digi, MODES, every250 } from './digi.js?v=e55920a';
-import { player, mic } from './audio.js?v=e55920a';
-import { Waterfall } from './waterfall.js?v=e55920a';
-import { country, gridLL, path } from './geo.js?v=e55920a';
-import { Log, adif, bandName } from './log.js?v=e55920a';
-import { Morse, FILTERS } from './morse.js?v=e55920a';
-import { Beacon, HALF, PERIOD, toDbm } from './beacon.js?v=e55920a';
+import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=3d209f7';
+import { txReasons, txStates } from './proto.js?v=3d209f7';
+import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=3d209f7';
+import { Digi, MODES, every250 } from './digi.js?v=3d209f7';
+import { player, mic } from './audio.js?v=3d209f7';
+import { Waterfall } from './waterfall.js?v=3d209f7';
+import { country, gridLL, path } from './geo.js?v=3d209f7';
+import { Log, adif, bandName } from './log.js?v=3d209f7';
+import { Morse, FILTERS } from './morse.js?v=3d209f7';
+import { Beacon, HALF, PERIOD, toDbm } from './beacon.js?v=3d209f7';
+import { Antenna } from './antenna.js?v=3d209f7';
 /* global FT8 */
 const $ = i => document.getElementById(i), all = (s, f) => document.querySelectorAll(s).forEach(f);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -96,9 +97,18 @@ function wsprPanel() {
   marks();
 }
 
+/* ---- antenna check: the receiver is paused, transmitting is locked */
+const ant = new Antenna({
+  onChange() { if (st.view === 'antenna') ant.view($('v-antenna')); ui(); },
+  onEnd() { st.setAt = Date.now(); if (st.view === 'antenna') ant.view($('v-antenna')); else if (ant.err) toast(ant.err); ui(); },     // the board goes back to the old frequency by itself
+  onOne: name => measure([name]), onTune(name) { show('radio'); setMode(st.mode, name); },
+});
+function measure(names) { if (!radio.link) return toast('Connect the radio first.'); if (busy()) return toast('Stop transmitting first.'); ant.start(names); }
+
 /* ---- transmit: one way in, one way out */
 const edgeOk = () => { const b = radio.band(); if (isCw()) return b && radio.wanted >= b.lo + 100 && radio.wanted <= b.hi - 100; const up = st.side !== 'lsb', e = radio.wanted + (up ? 3000 : -3000); return b && e >= b.lo && e <= b.hi; };
 function allowed() {
+  if (ant.on) { toast('The antenna is being measured. Wait or stop it first.'); return false; }
   if (!radio.link) { toast('Connect the radio first.'); return false; }
   if (!edgeOk()) { toast('Not sent: this frequency is outside the amateur band.'); return false; }
   if (!digital() && st.side === 'am') { toast('AM is receive only.'); return false; }
@@ -113,12 +123,13 @@ async function talk() {
   mic.send(true); radio.cmd('ptt on'); ui();
 }
 function hush(tell = true) { st.want = false; if (!st.ptt) return; st.ptt.ka(); st.ptt = null; mic.send(false); if (tell) radio.cmd('ptt off'); ui(); }
-const foreign = () => radio.transmitting && !st.ptt && !digi.tx && !morse.tx && !beacon.tx, busy = () => st.ptt || digi.tx || qso.on || morse.tx || beacon.sending || beacon.tx || foreign();
-function stopAll() { if (morse.tx) morse.stop(); else if (foreign()) radio.cmd('tx off'); if (qso.on || digi.tx) digi.halt(); beacon.halt(); hush(); ui(); }
+const foreign = () => radio.transmitting && !st.ptt && !digi.tx && !morse.tx && !beacon.tx, busy = () => st.ptt || digi.tx || qso.on || morse.tx || beacon.sending || beacon.tx || ant.on || foreign();
+function stopAll() { ant.stop(); if (morse.tx) morse.stop(); else if (foreign()) radio.cmd('tx off'); if (qso.on || digi.tx) digi.halt(); beacon.halt(); hush(); ui(); }
 function press() {
   $('toast').hidden = true;
   if (!radio.link) return doConnect();
   if (busy()) return stopAll();
+  if (st.view === 'antenna') return measure();
   if (isCw()) morse.go(); else if (isW()) { if (allowed() && ready()) beacon.begin(); } else if (digital()) callCq(); else talk();
 }
 const release = () => { if (st.mode === 'voice' && !st.lock) hush(); };
@@ -126,7 +137,7 @@ const release = () => { if (st.mode === 'voice' && !st.lock) hush(); };
 /* ---- tuning, mode, band */
 let tuneT = 0, tuneF = 0;
 function tune(f, zero = false) {
-  if (busy()) return toast('Stop transmitting before you tune.');
+  if (busy()) return toast(ant.on ? 'The antenna is being measured. Wait or stop it first.' : 'Stop transmitting before you tune.');
   radio.wanted = tuneF = Math.round(f / 10) * 10;
   if (!tuneT) tuneT = setTimeout(() => { tuneT = 0; radio.cmd(`tune ${tuneF}`, true); }, 60);         // a drag sends at most 16 a second
   const b = radio.band(tuneF); if (b) { st.band = b.name; st.last[st.mode + st.band] = tuneF; store.set('n-last', st.last); store.set('n-band', st.band); }
@@ -134,7 +145,7 @@ function tune(f, zero = false) {
   viewRange(); ui();
 }
 function setMode(mode, band = st.band) {
-  if (busy()) return toast('Stop transmitting first.');
+  if (busy()) return toast(ant.on ? 'The antenna is being measured. Wait or stop it first.' : 'Stop transmitting first.');
   if (!radio.caps.bands.some(b => b.name === band)) band = radio.caps.bands[0].name;
   if (!DIAL[mode][band]) { const was = mode; mode = 'FT8'; toast(`${NAMES[was]} is not used on ${band.replace('m', ' m')}. Switched to FT8.`); }
   const change = mode !== st.mode; Object.assign(st, { mode, band }); store.set('n-mode', mode); store.set('n-band', band);
@@ -246,11 +257,12 @@ function ui() {
   document.body.classList.toggle('air', air || !!digi.tx || !!st.ptt || !!morse.tx || !!beacon.tx);
   $('band').textContent = (radio.band() ? radio.band().name.replace('m', ' m') : 'No band') + ' ▾'; if (document.activeElement !== $('freq')) $('freq').value = mhz(radio.wanted);
   all('[data-m]', e => e.setAttribute('aria-pressed', e.dataset.m === st.mode)); all('[data-z]', e => e.setAttribute('aria-pressed', !!+e.dataset.z === st.zoom));
-  g.className = !radio.link ? 'plain' : b ? (air || digi.tx || st.ptt || morse.tx || beacon.tx ? 'run air' : 'run') : '';
-  g.textContent = !radio.link ? 'Connect radio' : f ? 'Stop' : st.ptt ? st.lock ? 'Stop' : 'Release to stop' : b ? 'Stop'  : isCw() ? morse.label() : isW() ? 'Start beacon' : digital() ? 'Call CQ' : st.side === 'am' ? 'AM: receive only' : st.lock ? 'Talk' : 'Hold to talk';
+  g.className = !radio.link ? 'plain' : b ? (air || digi.tx || st.ptt || morse.tx || beacon.tx ? 'run air' : ant.on ? 'plain' : 'run') : st.view === 'antenna' ? 'plain' : '';
+  g.textContent = !radio.link ? 'Connect radio' : f ? 'Stop' : st.ptt ? st.lock ? 'Stop' : 'Release to stop' : b ? 'Stop' : st.view === 'antenna' ? 'Check all bands' : isCw() ? morse.label() : isW() ? 'Start beacon' : digital() ? 'Call CQ' : st.side === 'am' ? 'AM: receive only' : st.lock ? 'Talk' : 'Hold to talk';
   $('trydemo').hidden = !!radio.link;
   const left = m.slot - now % m.slot + (digi.parity(now) === qso.parity ? m.slot : 0);
   $('say').textContent = !radio.link ? 'Chrome or Edge, USB cable to the radio' : f ? `${['', 'The app', 'Another program', 'The console'][s.pttSrc] || 'Another source'} is transmitting`
+    : ant.on ? ant.say() : st.view === 'antenna' ? 'Measures with the receiver, the transmitter stays off'
     : beacon.tx ? `Sending: ${beacon.tx.msg}, until ${hhmm(beacon.tx.period + PERIOD)}` : beacon.sending ? beacon.first ? `Beacon starts at ${hhmm((Math.floor(now / PERIOD) + 1) * PERIOD)}` : `Beacon on, listening. Next period ${hhmm((Math.floor(now / PERIOD) + 1) * PERIOD)}`
     : morse.tx ? 'Sending: ' + morse.tx.text : digi.tx ? 'Sending: ' + digi.tx.msg : st.ptt ? `On the air, ${mhz(radio.wanted)} MHz` : qso.on ? qso.hold ? `Waiting for ${qso.his}` : `Next in ${Math.max(0, Math.ceil(left > m.slot * 2 - 0.3 ? 0 : left))} s: ${qso.message}`
     : s && s.dryRun ? 'Test firmware: nothing is transmitted' : isW() && !why() ? `Listening until ${hhmm((Math.floor(now / PERIOD) + 1) * PERIOD)}. The beacon would send ${toDbm(watts(outLevel()))} dBm.` : digital() && st.note ? st.note : why() ? `${W(watts(outLevel()))}, ${why()}` : '';
@@ -275,6 +287,7 @@ const VIEWS = {
     $('adif').onclick = () => { log.load(); if (!log.qsos.length) return toast('The log is empty.'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([adif(log.qsos)], { type: 'text/plain' })); a.download = `qrpeako_${new Date().toISOString().slice(0, 10)}.adi`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); };
     $('lrows').onclick = e => { const t = e.target.dataset.del; if (!t) return; undo = log.qsos.find(q => q.t === t); log.remove(undo); $('undo').hidden = false; drawLog(); };
   },
+  antenna() { if (!ant.on) ant.err = ''; ant.view($('v-antenna')); },
   async setup() {
     const R = 'Stored on the radio', D = 'Stored on this device', theme = store.get('theme', '');
     $('v-setup').innerHTML = `<h1>Setup</h1><div class="cols">` +
@@ -282,7 +295,7 @@ const VIEWS = {
       card('Sound', D, field('su-out', 'Listen on', '<select id="su-out"></select>') + field('su-in', 'Microphone', '<select id="su-in"></select>') + '<button id="su-names">Show device names</button>') +
       card('USB supply', 'Until the radio restarts', `<p id="su-cap"></p>${field('su-ovr', 'Lift the limit', '<input type="checkbox" id="su-ovr">')}<p class="dim">Only with a supply that can deliver 2.5 A. A weak port may switch off. The protection of the radio stays active.</p>`) +
       card('Display and app', D, field('su-th', 'Appearance', '<select id="su-th"><option value="">As the system</option><option value="light">Light</option><option value="dark">Dark</option></select>') + field('su-auto', 'Connect by itself', '<input type="checkbox" id="su-auto">')) +
-      card('Not moved yet', '', '<p>The antenna analyser and the crystal calibration are still in the previous app. Station data and log are shared.</p><a class="btn" id="old" href="classic/">Open the previous app</a>') +
+      card('Not moved yet', '', '<p>The crystal calibration, the calibration for the antenna check, the component tester and free sweeps are still in the previous app. Station data and log are shared.</p><a class="btn" id="old" href="classic/">Open the previous app</a>') +
       card('About', '', `<p id="su-about"></p>${radio.link ? '<button id="su-off">Disconnect</button>' : ''}<div class="maker">${document.querySelector('#maker').innerHTML}</div><p><a href="impressum.html">Legal notice and privacy</a></p>`) + '</div>';
     const save = (k, v) => { st[k] = v; radio.myCall = st.call; radio.cmd(`station ${k} ${v || '-'}`, true); store.set('ft8' + k, v); panel(); };
     $('su-call').onchange = e => { const v = e.target.value = e.target.value.trim().toUpperCase(); if (v && !FT8.stdCall6(v)) toast('FT8 needs a standard call such as OE3XYZ.'); save('call', v); };
@@ -314,11 +327,11 @@ function show(v) {
 const applyTheme = () => { const t = store.get('theme', ''); if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; };
 
 /* ---- the radio talks */
-radio.on('spectrum', sp => { wf.feedBand(sp); if (!st.zoom && Math.abs((wf.a + wf.z) / 2 - sp.fLo) > 1) viewRange(); });
-radio.on('audio', a => { player.push(a); digi.audio(a); beacon.audio(a); if (isCw()) morse.audio(a.s, radio.transmitting); if ((digital() || isW()) && !radio.transmitting) wf.feedAudio(a.s, radio.wanted); });
+radio.on('spectrum', sp => { if (ant.on) return; wf.feedBand(sp); if (!st.zoom && Math.abs((wf.a + wf.z) / 2 - sp.fLo) > 1) viewRange(); });
+radio.on('audio', a => { if (ant.on) a.s = new Int16Array(a.s.length); player.push(a); digi.audio(a); beacon.audio(a); if (isCw()) morse.audio(a.s, radio.transmitting); if ((digital() || isW()) && !radio.transmitting) wf.feedAudio(a.s, radio.wanted); });
 radio.on('status', s => {
   if (!st.started) { st.started = true; if (radio.link.kind === 'usb') { if (!s.rxEn && !s.paOn) radio.cmd('rx on', true); if (!s.running) radio.cmd('rx start adc', true); } }
-  if (!tuneT && Math.abs(s.wanted - radio.wanted) > 5 && Date.now() - st.setAt > 1500) { radio.wanted = s.wanted; const b = radio.band(); if (b) st.band = b.name; viewRange(); }   // tuned from outside (CAT)
+  if (!tuneT && !ant.on && Math.abs(s.wanted - radio.wanted) > 5 && Date.now() - st.setAt > 1500) { radio.wanted = s.wanted; const b = radio.band(); if (b) st.band = b.name; viewRange(); }   // tuned from outside (CAT)
   if (s.swr !== undefined) st.swr = s.swr;
   if (st.ptt) { if (radio.transmitting) st.ptt.seen = true; else if (st.ptt.seen) { hush(false); toast('The radio stopped transmitting: ' + txReasons[s.txReason] + '.'); } }
   if (digi.tx && s.txState === 0 && s.txReason > 1 && Date.now() / 1000 - digi.tx.at > 0.6) { digi.halt(); toast('The radio stopped transmitting: ' + txReasons[s.txReason] + '.'); }
@@ -328,14 +341,14 @@ radio.on('status', s => {
 radio.on('caps', () => { st.setAt = Date.now(); setMode(st.mode, st.band); });
 radio.on('station', s => { if (radio.link.kind === 'usb') { st.call = s.call; st.grid = s.grid; } radio.myCall = st.call; st.level = Math.max(0.05, Math.min(1, s.power)); $('pwr').value = st.level; panel(); });
 radio.on('text', t => {
-  if (/^caps:/.test(t)) return; conlog(t);
+  if (/^caps:/.test(t) || ant.text(t)) return; conlog(t);
   const p = t.match(/^ptt on: (.+)/m); if (/^cw send: refused/m.test(t)) morse.refused();
   if (p && !/^ok/.test(p[1])) { digi.halt(); beacon.halt(); hush(false); toast('The radio refused to transmit: ' + p[1] + '.'); }
   else if (/^refused|: refused|^cannot /i.test(t)) toast('Radio: ' + t.trim().split('\n')[0]);
 });
 radio.on('log', conlog);
 radio.on('link', w => {
-  if (w) toast(w); hush(false); digi.halt(); beacon.halt(); beacon.offs = null; morse.reset(); st.started = false; st.setAt = Date.now(); st.slots = []; st.dt = st.swr = null; mic.stop(); if (!radio.link) player.stop();
+  if (w) toast(w); ant.reset(); hush(false); digi.halt(); beacon.halt(); beacon.offs = null; morse.reset(); st.started = false; st.setAt = Date.now(); st.slots = []; st.dt = st.swr = null; mic.stop(); if (!radio.link) player.stop();
   document.body.classList.toggle('demo', !!radio.link && radio.link.kind === 'demo');
   $('link').textContent = radio.link ? radio.link.kind === 'demo' ? 'Demo, nothing is transmitted' : radio.name : 'Not connected'; $('off').hidden = !radio.link;
   if (radio.link) setTimeout(() => { if (radio.link && radio.caps.old) setMode(st.mode, st.band); }, 1200);      // firmware without caps

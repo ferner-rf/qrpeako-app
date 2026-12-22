@@ -1,6 +1,6 @@
 // FT8 / FT4 on the clock: cuts the board's audio into slots for the decoder (worker) and keys the board for the QSO's messages.
 // Timing and sample-time mapping are those of the old app (measured on the air there).
-import { radio } from './radio.js?v=e55920a';
+import { radio } from './radio.js?v=3d209f7';
 /* global FT8, FT4 */
 export const MODES = {
   FT8: { slot: 15, decodeAt: 13.6, len: 180000, need: 120000, txWin: 2.0, txEnd: 14.2, lib: () => FT8, load: 'ft8 load', bw: 50, mid: 22 },
@@ -39,12 +39,12 @@ export class Digi {
     for (let i = 0; i < m.len; i++) { const k = i0 + i; if (k < this.next - N + 1 || k >= this.next || k < 0) continue; audio[i] = this.ring[k % N]; have++; }
     if (have < m.need) return this.cb.onSlot({ slot, parity, decodes: [], note: 'Slot not complete' });
     if (!this.worker) {
-      this.worker = new Worker('ft8worker.js?v=e55920a');
+      this.worker = new Worker('ft8worker.js?v=3d209f7');
       this.worker.onmessage = ({ data: r }) => { this.busy = false; if (r.mode === this.mode) this.cb.onSlot({ slot: r.slot, parity: this.parity(r.slot), decodes: r.decodes, ms: r.ms, note: '' }); };
       this.worker.onerror = e => { this.busy = false; this.cb.onError('Decoder: ' + e.message); };
     }
     this.busy = true;
-    const fast = matchMedia('(pointer: coarse)').matches ? this.mode === 'FT8' ? { stall: 4, maxCand: 160, maxCand2: 100, passes: 5, peaks: 1 } : { stall: 6, maxCand2: 120 } : {};
+    const fast = matchMedia('(pointer: coarse)').matches ? this.mode === 'FT8' ? { stall: 4, maxCand: 160, maxCand2: 100, passes: 5, peaks: 1 } : { stall: 4, maxCand: 120, passes: 4, peaks: 1 } : {};
     this.worker.postMessage({ slot, mode: this.mode, audio, opt: { fmin: 150, fmax: 3100, dial: radio.wanted, my: this.qso.my || '', ...fast } }, [audio.buffer]);
   }
   txTick() {
