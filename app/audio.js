@@ -1,12 +1,13 @@
 // Sound: the board's receive audio to the speaker, the microphone to the board. Both over the WebUSB stream.
-import { radio } from './radio.js?v=a9265c4';
-import { T_AUDIO_TX } from './proto.js?v=a9265c4';
-import { RX_WORKLET, TX_WORKLET } from './worklets.js?v=a9265c4';
+import { radio } from './radio.js?v=4d5759a';
+import { T_AUDIO_TX } from './proto.js?v=4d5759a';
+import { RX_WORKLET, TX_WORKLET } from './worklets.js?v=4d5759a';
+import { Cleaner } from './clean.js?v=4d5759a';
 const BOARD_RE = /qrpeako|pid\.codes test pid|1209:0001/i;
 const module = async (ctx, src) => { const u = URL.createObjectURL(new Blob([src], { type: 'application/javascript' })); await ctx.audioWorklet.addModule(u); URL.revokeObjectURL(u); };
 
 export const player = {
-  ctx: null, node: null, gain: null, volume: 1, muted: false, sink: '',
+  ctx: null, node: null, gain: null, volume: 1, muted: false, hold: false, sink: '', clean: new Cleaner(), next: -1,
   get on() { return !!this.ctx; },
   async start() {
     if (this.ctx) return;
@@ -19,8 +20,11 @@ export const player = {
     } catch (e) { this.stop(); throw e; }
   },
   stop() { if (this.ctx) this.ctx.close(); this.ctx = this.node = this.gain = null; },
-  push({ first, s }) { if (this.node) this.node.port.postMessage({ first, s: s.slice() }); },
-  apply() { if (this.gain) this.gain.gain.setTargetAtTime(this.muted || radio.transmitting ? 0 : this.volume, this.ctx.currentTime, 0.01); },
+  push({ first, s }) {
+    if (!this.node) return; if (first !== this.next) this.clean.reset(); this.next = first + s.length >>> 0;
+    this.node.port.postMessage({ first, s: this.clean.on ? this.clean.process(s) : s.slice() });
+  },
+  apply() { if (this.gain) this.gain.gain.setTargetAtTime(this.muted || this.hold || radio.transmitting ? 0 : this.volume, this.ctx.currentTime, 0.01); },
   async setSink(id) { this.sink = id; if (this.ctx && this.ctx.setSinkId) await this.ctx.setSinkId(id || ''); },
 };
 
@@ -60,6 +64,7 @@ export const mic = {
   setGain(g) { this.gain = g; if (this.gainNode && this.ctx) this.gainNode.gain.setTargetAtTime(g, this.ctx.currentTime, 0.01); },
   send(on) { this.sending = on; if (!this.node) return; this.gate.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.005); this.node.port.postMessage({ on }); },
   chunk(s) {
+    if (this.tap) return this.tap(s.slice());               // recording: nothing goes to the board
     if (!this.sending) return;
     const pl = new Uint8Array(8 + 2 * s.length), v = new DataView(pl.buffer);
     v.setUint32(0, this.idx >>> 0, true); v.setUint16(4, s.length, true); for (let i = 0; i < s.length; i++) v.setInt16(8 + 2 * i, s[i], true);

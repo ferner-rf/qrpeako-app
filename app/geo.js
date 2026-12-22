@@ -1,5 +1,6 @@
 // Locators, distance / bearing and the country of a call. The prefix list covers the usual entities, not every DXCC rule;
 // positions are rough centres, used only when a station has not sent its locator (shown with "about").
+export function gridOf(lat, lon) { const x = Math.min(359.9999, Math.max(0, lon + 180)), y = Math.min(179.9999, Math.max(0, lat + 90)), A = n => String.fromCharCode(65 + n); return A(x / 20 | 0) + A(y / 10 | 0) + (x % 20 / 2 | 0) + (y % 10 | 0) + (A((x % 2) * 12 | 0) + A((y % 1) * 24 | 0)).toLowerCase(); }
 export function gridLL(g) {                       // centre of a 4-character locator: [lat, lon] in degrees
   if (!/^[A-R]{2}[0-9]{2}/i.test(g || '')) return null;
   g = g.toUpperCase();

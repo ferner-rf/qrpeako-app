@@ -1,6 +1,6 @@
 // The board behind one object: link (WebUSB or demo), last status and spectrum, capabilities. The UI only listens.
-import * as P from './proto.js?v=a9265c4';
-import { startDemo } from './demo.js?v=a9265c4';
+import * as P from './proto.js?v=4d5759a';
+import { startDemo } from './demo.js?v=4d5759a';
 
 export const store = {
   get(k, d) { try { const v = localStorage.getItem('qrpeako-' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },

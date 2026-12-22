@@ -1,6 +1,6 @@
 // CW mode: the decoded text, the station we work, and text to the board's keyer ('cw send <wpm> <text>': the board keys
 // itself, appends while it sends, ends 0.6 s after the text). The next message of a contact is on the main button.
-import { radio } from './radio.js?v=a9265c4';
+import { radio } from './radio.js?v=4d5759a';
 /* global CW */
 export const FILTERS = { 500: 500, 250: 250 };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -50,6 +50,7 @@ export class Morse {
     const t = clean(text); if (!t || !this.cb.allowed()) return false;
     if (radio.transmitting && !this.tx) { this.cb.onError('Stop the running transmission first.'); return false; }
     if (this.dec) this.cur += this.dec.tail().trim();
+    if (!this.tx && this.cb.before) this.cb.before();
     this.word(); this.line('tx').words.push(...t.split(' ').map(w => ({ w }))); radio.cmd(`cw send ${this.wpm} ${this.tx ? ' ' : ''}${t}`);
     this.tx = { text: this.tx ? `${this.tx.text} ${t}` : t, at: Date.now(), seen: !!(this.tx && this.tx.seen) }; this.paint(); this.cb.onSend(); return true;
   }
