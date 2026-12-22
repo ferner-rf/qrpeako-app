@@ -1,6 +1,6 @@
 // The board behind one object: link (WebUSB or demo), last status and spectrum, capabilities. The UI only listens.
-import * as P from './proto.js?v=3d209f7';
-import { startDemo } from './demo.js?v=3d209f7';
+import * as P from './proto.js?v=a9265c4';
+import { startDemo } from './demo.js?v=a9265c4';
 
 export const store = {
   get(k, d) { try { const v = localStorage.getItem('qrpeako-' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -33,8 +33,8 @@ const parser = new P.FrameParser((type, flags, p) => {
   } else if (type === P.T_TEXT) {
     const t = dec.decode(p), c = P.parseCaps(t);
     if (c) { radio.caps = c; radio.emit('caps', c); }
-    const st = t.match(/^station: call (\S+) grid (\S+) power ([\d.]+) ft8hz (\d+)/m);
-    if (st) radio.emit('station', { call: st[1] === '-' ? '' : st[1], grid: st[2] === '-' ? '' : st[2], power: +st[3] });
+    const st = t.match(/^station: call (\S+) grid (\S+) power ([\d.]+) ft8hz (\d+)(?: xtal ([+-]?[\d.]+))?(?: at ([-\d.]+) C)?/m);
+    if (st) radio.emit('station', { call: st[1] === '-' ? '' : st[1], grid: st[2] === '-' ? '' : st[2], power: +st[3], xtal: st[5] && +st[5], xtalC: st[6] && +st[6] });
     radio.emit('text', t);
   }
 });

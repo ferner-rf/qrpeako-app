@@ -1,15 +1,16 @@
 // User interface (docs/app-concept.md): one mode choice sets everything, one main button, the board is the truth.
-import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=3d209f7';
-import { txReasons, txStates } from './proto.js?v=3d209f7';
-import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=3d209f7';
-import { Digi, MODES, every250 } from './digi.js?v=3d209f7';
-import { player, mic } from './audio.js?v=3d209f7';
-import { Waterfall } from './waterfall.js?v=3d209f7';
-import { country, gridLL, path } from './geo.js?v=3d209f7';
-import { Log, adif, bandName } from './log.js?v=3d209f7';
-import { Morse, FILTERS } from './morse.js?v=3d209f7';
-import { Beacon, HALF, PERIOD, toDbm } from './beacon.js?v=3d209f7';
-import { Antenna } from './antenna.js?v=3d209f7';
+import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=a9265c4';
+import { txReasons, txStates } from './proto.js?v=a9265c4';
+import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=a9265c4';
+import { Digi, MODES, every250 } from './digi.js?v=a9265c4';
+import { player, mic } from './audio.js?v=a9265c4';
+import { Waterfall } from './waterfall.js?v=a9265c4';
+import { country, gridLL, path } from './geo.js?v=a9265c4';
+import { Log, adif, bandName } from './log.js?v=a9265c4';
+import { Morse, FILTERS } from './morse.js?v=a9265c4';
+import { Beacon, HALF, PERIOD, toDbm } from './beacon.js?v=a9265c4';
+import { Antenna } from './antenna.js?v=a9265c4';
+import { Crystal } from './crystal.js?v=a9265c4';
 /* global FT8 */
 const $ = i => document.getElementById(i), all = (s, f) => document.querySelectorAll(s).forEach(f);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -104,6 +105,8 @@ const ant = new Antenna({
   onOne: name => measure([name]), onTune(name) { show('radio'); setMode(st.mode, name); },
 });
 function measure(names) { if (!radio.link) return toast('Connect the radio first.'); if (busy()) return toast('Stop transmitting first.'); ant.start(names); }
+
+const crystal = new Crystal(() => { if ($('su-x')) crystal.view($('su-x')); });
 
 /* ---- transmit: one way in, one way out */
 const edgeOk = () => { const b = radio.band(); if (isCw()) return b && radio.wanted >= b.lo + 100 && radio.wanted <= b.hi - 100; const up = st.side !== 'lsb', e = radio.wanted + (up ? 3000 : -3000); return b && e >= b.lo && e <= b.hi; };
@@ -294,9 +297,11 @@ const VIEWS = {
       card('Station', R, field('su-call', 'Call', `<input id="su-call" autocapitalize="characters" autocomplete="off" value="${esc(st.call)}">`) + field('su-grid', 'Locator', `<input id="su-grid" maxlength="6" autocomplete="off" placeholder="JN88" value="${esc(st.grid)}">`) + '<p class="dim">The locator gives distance and direction of every station.</p>') +
       card('Sound', D, field('su-out', 'Listen on', '<select id="su-out"></select>') + field('su-in', 'Microphone', '<select id="su-in"></select>') + '<button id="su-names">Show device names</button>') +
       card('USB supply', 'Until the radio restarts', `<p id="su-cap"></p>${field('su-ovr', 'Lift the limit', '<input type="checkbox" id="su-ovr">')}<p class="dim">Only with a supply that can deliver 2.5 A. A weak port may switch off. The protection of the radio stays active.</p>`) +
+      card('Frequency accuracy', R, '<div id="su-x"></div>') +
       card('Display and app', D, field('su-th', 'Appearance', '<select id="su-th"><option value="">As the system</option><option value="light">Light</option><option value="dark">Dark</option></select>') + field('su-auto', 'Connect by itself', '<input type="checkbox" id="su-auto">')) +
-      card('Not moved yet', '', '<p>The crystal calibration, the calibration for the antenna check, the component tester and free sweeps are still in the previous app. Station data and log are shared.</p><a class="btn" id="old" href="classic/">Open the previous app</a>') +
+      card('Not moved yet', '', '<p>The calibration for the antenna check, the component tester and free sweeps are still in the previous app. Station data and log are shared.</p><a class="btn" id="old" href="classic/">Open the previous app</a>') +
       card('About', '', `<p id="su-about"></p>${radio.link ? '<button id="su-off">Disconnect</button>' : ''}<div class="maker">${document.querySelector('#maker').innerHTML}</div><p><a href="impressum.html">Legal notice and privacy</a></p>`) + '</div>';
+    crystal.view($('su-x'));
     const save = (k, v) => { st[k] = v; radio.myCall = st.call; radio.cmd(`station ${k} ${v || '-'}`, true); store.set('ft8' + k, v); panel(); };
     $('su-call').onchange = e => { const v = e.target.value = e.target.value.trim().toUpperCase(); if (v && !FT8.stdCall6(v)) toast('FT8 needs a standard call such as OE3XYZ.'); save('call', v); };
     $('su-grid').onchange = e => { const v = e.target.value.trim(), g = e.target.value = v.slice(0, 4).toUpperCase() + v.slice(4).toLowerCase(); if (g && !gridLL(g)) return toast('A locator looks like JN88 or JN88ee.'); save('grid', g); };
@@ -336,19 +341,20 @@ radio.on('status', s => {
   if (st.ptt) { if (radio.transmitting) st.ptt.seen = true; else if (st.ptt.seen) { hush(false); toast('The radio stopped transmitting: ' + txReasons[s.txReason] + '.'); } }
   if (digi.tx && s.txState === 0 && s.txReason > 1 && Date.now() / 1000 - digi.tx.at > 0.6) { digi.halt(); toast('The radio stopped transmitting: ' + txReasons[s.txReason] + '.'); }
   if (morse.tx) morse.status(s);
+  crystal.status(s);
   mic.rate(s); player.apply(); tele(); ui(); raw();
 });
 radio.on('caps', () => { st.setAt = Date.now(); setMode(st.mode, st.band); });
-radio.on('station', s => { if (radio.link.kind === 'usb') { st.call = s.call; st.grid = s.grid; } radio.myCall = st.call; st.level = Math.max(0.05, Math.min(1, s.power)); $('pwr').value = st.level; panel(); });
+radio.on('station', s => { if (radio.link.kind === 'usb') { st.call = s.call; st.grid = s.grid; } radio.myCall = st.call; st.level = Math.max(0.05, Math.min(1, s.power)); $('pwr').value = st.level; crystal.station(s); panel(); });
 radio.on('text', t => {
-  if (/^caps:/.test(t) || ant.text(t)) return; conlog(t);
+  if (/^caps:/.test(t) || ant.text(t)) return; crystal.text(t); conlog(t);
   const p = t.match(/^ptt on: (.+)/m); if (/^cw send: refused/m.test(t)) morse.refused();
   if (p && !/^ok/.test(p[1])) { digi.halt(); beacon.halt(); hush(false); toast('The radio refused to transmit: ' + p[1] + '.'); }
   else if (/^refused|: refused|^cannot /i.test(t)) toast('Radio: ' + t.trim().split('\n')[0]);
 });
 radio.on('log', conlog);
 radio.on('link', w => {
-  if (w) toast(w); ant.reset(); hush(false); digi.halt(); beacon.halt(); beacon.offs = null; morse.reset(); st.started = false; st.setAt = Date.now(); st.slots = []; st.dt = st.swr = null; mic.stop(); if (!radio.link) player.stop();
+  if (w) toast(w); ant.reset(); crystal.reset(); hush(false); digi.halt(); beacon.halt(); beacon.offs = null; morse.reset(); st.started = false; st.setAt = Date.now(); st.slots = []; st.dt = st.swr = null; mic.stop(); if (!radio.link) player.stop();
   document.body.classList.toggle('demo', !!radio.link && radio.link.kind === 'demo');
   $('link').textContent = radio.link ? radio.link.kind === 'demo' ? 'Demo, nothing is transmitted' : radio.name : 'Not connected'; $('off').hidden = !radio.link;
   if (radio.link) setTimeout(() => { if (radio.link && radio.caps.old) setMode(st.mode, st.band); }, 1200);      // firmware without caps

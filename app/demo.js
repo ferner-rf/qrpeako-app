@@ -1,6 +1,6 @@
 // Simulated board: the same frames as the real one (docs/usb-protocol.md), nine bands, telemetry of STATUS version 6 and
 // stations that answer in FT8 / FT4, so that a whole contact can be tried without a radio. Nothing is transmitted.
-import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT } from './proto.js?v=3d209f7';
+import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT } from './proto.js?v=a9265c4';
 /* global FT8, FT4, CW, WSPR */
 function loPlan(wanted, cur, forceRef = 0) {   // firmware/src/clocks/lo_plan.c rule, 25 MHz crystal
   const X = 25e6, lo = 3000, hi = 38000, centre = (lo + hi) / 2;
@@ -40,7 +40,7 @@ const CALLS = [['DL1ABC', 'JO62'], ['F5ABC', 'JN18'], ['G4XYZ', 'IO91'], ['K1ABC
 
 export function startDemo(push) {
   const dec = new TextDecoder(), enc = new TextEncoder(), N = 1024, bin = 93750 / N;
-  const st = { wanted: 14074000, mode: 1, filter: 0, lo: null, seq: 0, tx: 0, reason: 0, txT0: 0, ka: 0, src: 1, level: 0.9, audio: null, temp: 31, digi: 'FT8', text: '', reply: null, call: '-', grid: '-', cwq: null, cwtx: 0 };
+  const st = { wanted: 14074000, mode: 1, filter: 0, lo: null, seq: 0, tx: 0, reason: 0, txT0: 0, ka: 0, src: 1, level: 0.9, audio: null, temp: 31, digi: 'FT8', text: '', reply: null, call: '-', grid: '-', cwq: null, cwtx: 0, xtal: 14.5 };
   const cwKeys = CWST.map(([, , t]) => units(t.trimEnd()).concat(Array(t.length - t.trimEnd().length).fill(0).flatMap(() => [0, 0, 0, 0, 0, 0, 0])));
   const cwKey = (j, t) => { const k = cwKeys[j], u = Math.floor(t / (1.2 / CWST[j][1])); return k[u % k.length]; };                         // station j, seconds
   const cwReply = t => { const q = st.cwq; if (!q || t < q.at) return -1; const u = Math.floor((t - q.at) / 0.06); if (u >= q.k.length) { st.cwq = null; return -1; } return q.k[u]; };
@@ -73,7 +73,7 @@ export function startDemo(push) {
     s.set([st.mode, 0, 1, band() + 1, 1, 0, 0, 6], 24);
     w.setFloat32(68, 0.8, true); w.setFloat32(76, st.temp, true); w.setFloat32(80, on ? -8 : -120, true); w.setFloat32(84, on ? -14 : -120, true);
     s[105] = st.tx; s[106] = st.reason; s[107] = st.tx ? st.src : 0; w.setUint32(108, st.tx ? performance.now() - st.txT0 : 0, true); w.setUint16(112, 180, true); s[115] = 100;
-    w.setUint32(116, on ? 720 : 0, true); s[132] = st.filter; w.setUint16(134, 600, true); w.setBigInt64(136, BigInt(Math.round(performance.now() * 1000)), true);
+    w.setUint32(116, on ? 720 : 0, true); s[132] = st.filter; w.setUint16(134, 600, true); w.setBigInt64(136, BigInt(Math.round(performance.now() * 1000 * (1 + 16e-6))), true);      // crystal 16 ppm fast
     s[144] = 3; w.setUint16(146, 3 | (on ? 28 : 0), true);
     [5.08 - 0.12 * pw / 5 * 2 + 0.01 * rand(), on ? 16.7 : 0, on ? 0.25 + 0.36 * pw : 0, pw, on ? swr : 0, 1].forEach((x, i) => w.setFloat32(148 + 4 * i, x, true));
     push(T_STATUS, s);
@@ -141,7 +141,7 @@ export function startDemo(push) {
     else if (a[0] === 'mode') { st.mode = { iq: 0, usb: 1, lsb: 2, cw: 3, am: 4 }[a[1]] ?? st.mode; text(`mode ${a[1]}\n`); }
     else if (a[0] === 'filter') { st.filter = Math.max(0, ['2.8k', '2.4k', '1.8k', '500', '250'].indexOf(a[1])); text(`filter ${a[1]}\n`); }
     else if (a[0] === 'caps') text('caps: board 3 tx on bands ' + BANDS.map((b, i) => `${i + 1}:${b[0]}:${b[1]}:${b[2]}`).join(' ') + '\n');
-    else if (a[0] === 'station') { if (a[1] === 'call' || a[1] === 'grid') st[a[1]] = a[2]; if (a[1] === 'power') st.level = +a[2]; text(`station: call ${st.call} grid ${st.grid} power ${st.level.toFixed(2)} ft8hz 1500 xtal +0.00\n`); }
+    else if (a[0] === 'station') { if (a[1] === 'call' || a[1] === 'grid') st[a[1]] = a[2]; if (a[1] === 'power') st.level = +a[2]; if (a[1] === 'xtal') { st.xtal = +a[2]; text(`xtal ref: +80.000 ppm, crystal now ${st.xtal < 0 ? '' : '+'}${st.xtal.toFixed(3)} ppm\n`); } text(`station: call ${st.call} grid ${st.grid} power ${st.level.toFixed(2)} ft8hz 1500 xtal ${st.xtal < 0 ? '' : '+'}${st.xtal.toFixed(2)} at 31.0 C\n`); }
     else if (k === 'txb limit') st.level = +a[2];
     else if (k === 'stream audio') { clearInterval(st.audio && st.audio.timer); st.audio = null; if (a[2] === 'on') { st.audio = { t0: performance.now(), w0: Date.now() / 1000, idx: 0 }; st.audio.timer = setInterval(audioFrames, 10); } }
     else if (k === 'cw send') {
@@ -160,6 +160,7 @@ export function startDemo(push) {
     else if (k === 'vna sweep') { if (st.tx) return text('TX active\n'); vna.q = []; for (let f = +a[2]; f <= +a[3]; f += +a[4]) vna.q.push(f); Object.assign(vna, { n: 0, total: vna.q.length, at: performance.now() }); text(`vna sweep: ${vna.total} points, about 1 s\n`); }
     else if (k === 'vna read') vnaRead(); else if (k === 'vna abort') { vna.total = vna.n; }
     else if (a[0] === 'wspr') { text('wspr load: ok\n'); }
+    else if (line === 'xtal ref') text(`xtal ref: +80.000 ppm, crystal now ${st.xtal < 0 ? '' : '+'}${st.xtal.toFixed(3)} ppm\n`);
     else if (a[0] === 'stream' || a[0] === 'xtal') return;
     else text(line === 'help' ? 'Demo: tune, mode, filter, caps, station, ptt on|off\n' : `(demo) ${line}: not simulated\n`);
   }
