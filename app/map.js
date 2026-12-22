@@ -1,5 +1,5 @@
 // Map seen from the own station (azimuthal equidistant): direction and distance of every station are true. Works offline.
-import { land, border } from './world.js?v=4d5759a';
+import { land, border } from './world.js?v=60a3b03';
 const R = 6371, D = Math.PI / 180, HALF = Math.PI * R;
 // [lat, lon] -> [km to the east, km to the north] on the map around me
 export function project(me, p) {

@@ -1,6 +1,6 @@
 // The one log for all modes: this browser's storage, shared with the previous app (key qrpeako-ft8log), ADIF 3.1 export and import,
 // and the activation of a summit or park (the own references in every contact).
-import { country } from './geo.js?v=4d5759a';
+import { country } from './geo.js?v=60a3b03';
 const BANDS = [[1.8e6, 2e6, '160m'], [3.5e6, 4e6, '80m'], [5.06e6, 5.45e6, '60m'], [7e6, 7.3e6, '40m'], [10.1e6, 10.15e6, '30m'], [14e6, 14.35e6, '20m'],
   [18.068e6, 18.168e6, '17m'], [21e6, 21.45e6, '15m'], [24.89e6, 24.99e6, '12m'], [28e6, 29.7e6, '10m'], [50e6, 54e6, '6m']];
 export const bandName = f => (BANDS.find(b => f >= b[0] && f <= b[1]) || [, , ''])[2];

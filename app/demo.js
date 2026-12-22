@@ -1,6 +1,6 @@
 // Simulated board: the same frames as the real one (docs/usb-protocol.md), nine bands, telemetry of STATUS version 6 and
 // stations that answer in FT8 / FT4, so that a whole contact can be tried without a radio. Nothing is transmitted.
-import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT } from './proto.js?v=4d5759a';
+import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT } from './proto.js?v=60a3b03';
 /* global FT8, FT4, CW, WSPR */
 function loPlan(wanted, cur, forceRef = 0) {   // firmware/src/clocks/lo_plan.c rule, 25 MHz crystal
   const X = 25e6, lo = 3000, hi = 38000, centre = (lo + hi) / 2;
@@ -46,7 +46,7 @@ export function startDemo(push) {
   const cwReply = t => { const q = st.cwq; if (!q || t < q.at) return -1; const u = Math.floor((t - q.at) / 0.06); if (u >= q.k.length) { st.cwq = null; return -1; } return q.k[u]; };
   st.lo = loPlan(st.wanted, null);
   const band = () => BANDS.findIndex(b => st.wanted >= b[1] && st.wanted <= b[2]);
-  const end = r => { if (st.tx) { st.tx = 3; st.reason = r; setTimeout(() => { st.tx = 0; }, 30); } };
+  const end = r => { if (st.tx) { if (performance.now() - st.txT0 > (st.digi === 'FT4' ? 4900 : 12500)) st.loaded = false; st.tx = 3; st.reason = r; setTimeout(() => { st.tx = 0; }, 30); } };
   const text = t => push(T_TEXT, enc.encode(t), 1);
   let rnd = 1; const rand = () => { rnd = (rnd * 1664525 + 1013904223) >>> 0; return rnd / 4294967296; };
 
@@ -137,7 +137,8 @@ export function startDemo(push) {
   }
   function handle(line) {
     const a = line.trim().split(/\s+/), k = a.slice(0, 2).join(' ');
-    if (a[0] === 'tune') { if (st.tx) return text('refused: transmitting\n'); const f = +a[1], lo = loPlan(f, st.lo); if (!lo) return text('no LO setting in the window\n'); st.wanted = f; st.lo = lo; text(`tuned ${f} Hz\n`); }
+    if (line === 'demo deaf') st.deaf = true;
+    else if (a[0] === 'tune') { if (st.tx) return text('refused: transmitting\n'); if (st.deaf) { st.deaf = false; return text('no LO setting in the window\n'); } const f = +a[1], lo = loPlan(f, st.lo); if (!lo) return text('no LO setting in the window\n'); st.wanted = f; st.lo = lo; text(`tuned ${f} Hz\n`); }
     else if (a[0] === 'mode') { st.mode = { iq: 0, usb: 1, lsb: 2, cw: 3, am: 4 }[a[1]] ?? st.mode; text(`mode ${a[1]}\n`); }
     else if (a[0] === 'filter') { st.filter = Math.max(0, ['2.8k', '2.4k', '1.8k', '500', '250'].indexOf(a[1])); text(`filter ${a[1]}\n`); }
     else if (a[0] === 'caps') text('caps: board 3 tx on bands ' + BANDS.map((b, i) => `${i + 1}:${b[0]}:${b[1]}:${b[2]}`).join(' ') + '\n');
@@ -159,6 +160,9 @@ export function startDemo(push) {
     } else if (k === 'ptt off' || k === 'tx off') { if (k === 'tx off') { clearTimeout(st.cwt); st.cwtx = 0; } if (k === 'tx off' || st.src === 1) end(1); }
     else if (k === 'vna sweep') { if (st.tx) return text('TX active\n'); vna.q = []; for (let f = +a[2]; f <= +a[3]; f += +a[4]) vna.q.push(f); Object.assign(vna, { n: 0, total: vna.q.length, at: performance.now() }); text(`vna sweep: ${vna.total} points, about 1 s\n`); }
     else if (k === 'vna read') vnaRead(); else if (k === 'vna abort') { vna.total = vna.n; }
+    else if (/^ft[48] load/.test(line)) st.loaded = true;                                  // as the firmware: a stopped message stays loaded, the next PTT sends it
+    else if (line === 'ft8 clear') { if (st.tx) return; st.loaded = false; text('ft8: cleared\n'); }
+    else if (line === 'demo loaded') text(`demo loaded ${!!st.loaded}\n`);
     else if (a[0] === 'wspr') { text('wspr load: ok\n'); }
     else if (line === 'xtal ref') text(`xtal ref: +80.000 ppm, crystal now ${st.xtal < 0 ? '' : '+'}${st.xtal.toFixed(3)} ppm\n`);
     else if (a[0] === 'stream' || a[0] === 'xtal') return;

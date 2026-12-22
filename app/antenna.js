@@ -1,6 +1,6 @@
 // Antenna check: SWR of every band, measured by the board with its receiver ('vna sweep' / 'vna read', docs/usb-protocol.md).
 // Only frequencies inside the amateur bands, never 'vna arm'. The transmitter stays off, the test signal has about 3 uW.
-import { radio, store } from './radio.js?v=4d5759a';
+import { radio, store } from './radio.js?v=60a3b03';
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const nice = b => b.name.replace('m', ' m'), fm = (f, n = 3) => (f / 1e6).toFixed(n);
 export const swrOf = (re, im) => { const g = Math.hypot(re, im); return g < 0.98 ? (1 + g) / (1 - g) : 99; };

@@ -1,21 +1,21 @@
 // User interface (docs/app-concept.md): one mode choice sets everything, one main button, the board is the truth.
-import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=4d5759a';
-import { txReasons, txStates } from './proto.js?v=4d5759a';
-import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=4d5759a';
-import { Digi, MODES, every250 } from './digi.js?v=4d5759a';
-import { player, mic } from './audio.js?v=4d5759a';
-import { Waterfall } from './waterfall.js?v=4d5759a';
-import { country, gridLL, path, gridOf } from './geo.js?v=4d5759a';
-import { Log, bandName } from './log.js?v=4d5759a';
-import { Logbook, saveFile } from './logbook.js?v=4d5759a';
-import { Morse, FILTERS } from './morse.js?v=4d5759a';
-import { Beacon, HALF, PERIOD, toDbm } from './beacon.js?v=4d5759a';
-import { Antenna } from './antenna.js?v=4d5759a';
-import { Crystal } from './crystal.js?v=4d5759a';
-import { last } from './clean.js?v=4d5759a';
-import { WorldMap } from './map.js?v=4d5759a';
-import { Scan } from './scan.js?v=4d5759a';
-import { VoiceCq } from './voice.js?v=4d5759a';
+import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=60a3b03';
+import { txReasons, txStates } from './proto.js?v=60a3b03';
+import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=60a3b03';
+import { Digi, MODES, every250 } from './digi.js?v=60a3b03';
+import { player, mic } from './audio.js?v=60a3b03';
+import { Waterfall } from './waterfall.js?v=60a3b03';
+import { country, gridLL, path, gridOf } from './geo.js?v=60a3b03';
+import { Log, bandName } from './log.js?v=60a3b03';
+import { Logbook, saveFile } from './logbook.js?v=60a3b03';
+import { Morse, FILTERS } from './morse.js?v=60a3b03';
+import { Beacon, HALF, PERIOD, toDbm } from './beacon.js?v=60a3b03';
+import { Antenna } from './antenna.js?v=60a3b03';
+import { Crystal } from './crystal.js?v=60a3b03';
+import { last } from './clean.js?v=60a3b03';
+import { WorldMap } from './map.js?v=60a3b03';
+import { Scan } from './scan.js?v=60a3b03';
+import { VoiceCq } from './voice.js?v=60a3b03';
 /* global FT8 */
 const $ = i => document.getElementById(i), all = (s, f) => document.querySelectorAll(s).forEach(f);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -74,7 +74,7 @@ function answer(d, parity) {
 
 /* ---- CW: decoder and text to the board's keyer */
 const morse = new Morse({
-  onSend: () => ui(), before: () => toTx(), onError: toast, allowed: () => allowed(), my: () => st.call || (toast('Enter your call first.'), show('setup'), ''),
+  onSend: () => ui(), before() { radio.cmd('ft8 clear', true); return toTx(); }, onError: toast, allowed: () => allowed(), my: () => st.call || (toast('Enter your call first.'), show('setup'), ''),
   onLog(his, sent, rcvd) { log.add({ t: new Date().toISOString(), call: his, grid: '', sent, rcvd, f: txHz(), mode: 'CW', my: st.call, mygrid: st.grid, w: +watts(outLevel()).toFixed(2) }); toast(`${his} is in the log.`); },
   onPitch(off) { if (!busy()) tune(radio.wanted + off); }, onFilter: () => marks(), store,
 });
@@ -133,13 +133,19 @@ const crystal = new Crystal(() => { if ($('su-x')) crystal.view($('su-x')); });
 /* ---- hold TX (split, RIT): tuning moves only the receiver, the board goes to the held frequency for each transmission */
 st.txf = null; st.back = null;
 const txHz = () => st.txf ?? radio.wanted, canHold = () => !!radio.link && !digital() && !isW() && st.side !== 'am';
-function toTx() { if (st.txf === null || st.txf === radio.wanted) return; st.back = { f: radio.wanted, at: Date.now() }; radio.cmd(`tune ${st.txf}`, true); }
+// true: the board has confirmed the held frequency (or none is held). Without the answer nothing is sent
+let tuned = null; radio.on('text', t => { const m = t.match(/^tuned (\d+) Hz/m); if (tuned && (m && +m[1] === tuned.f || /^no LO setting|^refused/m.test(t))) tuned.done(!!m); });
+async function toTx() {
+  if (st.txf === null || st.txf === radio.wanted) return true; clearTimeout(tuneT); tuneT = 0; const f = st.txf; st.back = { f: radio.wanted, at: Date.now() };
+  const ok = await new Promise(done => { tuned = { f, done }; setTimeout(() => done(false), 700); radio.cmd(`tune ${f}`, true); }); tuned = null; if (st.back) st.back.at = Date.now();
+  if (!ok) toast('Not sent: the radio did not go to the held TX frequency.'); return ok;
+}
 function toRx() { const b = st.back; if (!b || st.ptt || morse.tx || radio.transmitting || Date.now() - b.at < 400) return; st.back = null; st.setAt = Date.now(); radio.cmd(`tune ${b.f}`, true); }
 $('hold').onclick = () => { if (busy()) return toast('Stop transmitting first.'); if (st.txf === null) { st.txf = radio.wanted; toast('TX stays here. Tuning now moves only the receiver.'); marks(); ui(); } else { const f = st.txf; st.txf = null; tune(f); } };
 
 /* ---- recorded CQ */
 const vcq = new VoiceCq({
-  store, onError: toast, allowed: () => allowed(), key() { st.ptt = { at: Date.now(), seen: false, ka: every250(() => radio.cmd('ptt ka', true)) }; toTx(); radio.cmd('ptt on'); ui(); },
+  store, onError: toast, allowed: () => allowed(), async key() { const p = st.ptt = { at: Date.now(), seen: false, ka: every250(() => radio.cmd('ptt ka', true)) }; ui(); radio.cmd('ft8 clear', true); const ok = await toTx(); if (st.ptt !== p) return false; if (!ok) { hush(false); return false; } p.at = Date.now(); radio.cmd('ptt on'); ui(); return true; },
   unkey: () => hush(), onChange() { if ($('vcq')) vcq.view($('vcq')); ui(); },
 });
 
@@ -160,7 +166,8 @@ async function talk() {
   if (!mic.ctx) { try { await mic.start(); } catch (e) { st.want = false; return toast(e.name === 'NotAllowedError' ? 'The microphone is not allowed. Allow it for this page in the browser.' : 'Microphone: ' + e.message); } if (!st.want) return; }
   if (st.ptt) return;
   st.ptt = { at: Date.now(), seen: false, ka: every250(() => radio.cmd('ptt ka', true)) };
-  mic.send(true); toTx(); radio.cmd('ptt on'); ui();
+  const p = st.ptt; mic.send(true); ui(); radio.cmd('ft8 clear', true); if (!await toTx()) { if (st.ptt === p) hush(false); return; }
+  if (st.ptt === p) radio.cmd('ptt on'); ui();                 // released in the meantime: nothing is sent
 }
 function hush(tell = true) { st.want = false; if (!st.ptt) return; st.ptt.ka(); st.ptt = null; mic.send(false); if (tell) radio.cmd('ptt off'); ui(); }
 const foreign = () => radio.transmitting && !st.ptt && !digi.tx && !morse.tx && !beacon.tx, busy = () => st.ptt || digi.tx || qso.on || morse.tx || beacon.sending || beacon.tx || ant.on || scan.on || foreign();
@@ -373,6 +380,8 @@ const applyTheme = () => { const t = store.get('theme', ''); if (t) document.doc
 radio.on('spectrum', sp => { if (ant.on) return; wf.feedBand(sp); if (!st.zoom && Math.abs((wf.a + wf.z) / 2 - sp.fLo) > 1) viewRange(); });
 radio.on('audio', a => { last.push(a.s); if (ant.on) a.s = new Int16Array(a.s.length); player.push(a); digi.audio(a); beacon.audio(a); if (isCw()) morse.audio(a.s, radio.transmitting); if ((digital() || isW()) && !radio.transmitting) wf.feedAudio(a.s, radio.wanted); });
 radio.on('status', s => {
+  // a stopped FT8 / FT4 / WSPR message stays loaded in the board (firmware before 2026-12-23): any PTT would send it instead of the voice
+  if (s.txState === 0 && (st.wasTx || !st.started) && !digi.tx && !beacon.tx && !morse.tx) radio.cmd('ft8 clear', true); st.wasTx = s.txState !== 0;
   if (!st.started) { st.started = true; if (radio.link.kind === 'usb') { if (!s.rxEn && !s.paOn) radio.cmd('rx on', true); if (!s.running) radio.cmd('rx start adc', true); } }
   toRx(); vcq.tick(); if (!tuneT && !st.back && !ant.on && Math.abs(s.wanted - radio.wanted) > 5 && Date.now() - st.setAt > 1500) { radio.wanted = s.wanted; const b = radio.band(); if (b) st.band = b.name; viewRange(); }   // tuned from outside (CAT)
   if (s.swr !== undefined) st.swr = s.swr;
@@ -385,7 +394,7 @@ radio.on('status', s => {
 radio.on('caps', () => { st.setAt = Date.now(); setMode(st.mode, st.band); });
 radio.on('station', s => { if (radio.link.kind === 'usb') { st.call = s.call; st.grid = s.grid; } radio.myCall = st.call; st.level = Math.max(0.05, Math.min(1, s.power)); $('pwr').value = st.level; crystal.station(s); panel(); });
 radio.on('text', t => {
-  if (/^caps:/.test(t) || ant.text(t)) return; crystal.text(t); conlog(t);
+  if (/^caps:|^ft8: cleared/.test(t) || ant.text(t)) return; crystal.text(t); conlog(t);
   const p = t.match(/^ptt on: (.+)/m); if (/^cw send: refused/m.test(t)) morse.refused();
   if (p && !/^ok/.test(p[1])) { digi.halt(); beacon.halt(); vcq.stop(); hush(false); toast('The radio refused to transmit: ' + p[1] + '.'); }
   else if (/^refused|: refused|^cannot /i.test(t)) toast('Radio: ' + t.trim().split('\n')[0]);

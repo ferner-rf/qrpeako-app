@@ -1,8 +1,8 @@
 // Recorded CQ call for voice: record once, send it with pauses to listen. Talking or tuning ends the repetition.
-import { radio } from './radio.js?v=4d5759a';
-import { mic } from './audio.js?v=4d5759a';
-import { T_AUDIO_TX } from './proto.js?v=4d5759a';
-const RATE = 12000, MAX = 15 * RATE, AHEAD = 1200;                                  // the board starts to take samples when 720 wait in its ring of 2048
+import { radio } from './radio.js?v=60a3b03';
+import { mic } from './audio.js?v=60a3b03';
+import { T_AUDIO_TX } from './proto.js?v=60a3b03';
+const RATE = 12000, MAX = 15 * RATE, PAD = 2400;       // 0.2 s of silence before and after: the board drops what arrives before its modulator runs
 export const pack = s => { const u = new Uint8Array(s.buffer, s.byteOffset, s.byteLength); let t = ''; for (let i = 0; i < u.length; i += 8192) t += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(t); };
 export const unpack = t => { const b = atob(t), u = new Uint8Array(b.length & ~1); for (let i = 0; i < u.length; i++) u[i] = b.charCodeAt(i); return new Int16Array(u.buffer); };
 // without the silence before and after the words (20 ms pieces, 25 dB below the loudest), 0.1 s kept on both sides
@@ -11,7 +11,7 @@ export function trim(s) {
   const lim = Math.max(60, Math.max(0, ...L) * 0.056), a = L.findIndex(v => v > lim); if (a < 0) return new Int16Array(0); let z = L.length - 1; while (L[z] <= lim) z--; return s.slice(Math.max(0, a * n - 1200), Math.min(s.length, (z + 1) * n + 1200));
 }
 export class VoiceCq {
-  // allowed(), key() -> starts the transmission, unkey(), onChange(), onError(text), store
+  // allowed(), key() -> promise, true: the transmission starts, unkey(), onChange(), onError(text), store
   constructor(cb) { this.cb = cb; this.clip = null; this.state = ''; this.gap = cb.store.get('n-vcqgap', 5); const t = cb.store.get('n-vcq', ''); if (t) try { this.clip = unpack(t); } catch (e) { this.clip = null; } }
   get sending() { return this.state === 'send'; }
   set(s) { this.state = s; this.cb.onChange(); }
@@ -25,13 +25,13 @@ export class VoiceCq {
     if (c.length < RATE) { this.set(''); return this.cb.onError('Nothing recorded. Speak for at least a second.'); } this.clip = c; this.cb.store.set('n-vcq', pack(c)); this.set('');
   }
   start() { if (!this.clip || this.state === 'rec') return; this.left = this.gap ? 10 : 1; this.call(); }
-  call() {
-    if (!this.cb.allowed()) return this.stop(); this.left--; this.at = performance.now(); this.i = 0; this.set('send'); radio.cmd('stream txaudio on', true); this.cb.key(); this.pump(); clearInterval(this.timer); this.timer = setInterval(() => this.pump(), 10);
+  async call() {
+    if (!this.cb.allowed()) return this.stop(); this.left--; this.i = 0; this.out = new Int16Array(this.clip.length + 2 * PAD); this.out.set(this.clip, PAD); this.set('send'); radio.cmd('stream txaudio on', true); if (!await this.cb.key()) { if (this.state === 'send') this.set(''); return; } if (this.state !== 'send') return; this.at = performance.now(); this.pump(); clearInterval(this.timer); this.timer = setInterval(() => this.pump(), 10);
   }
   pump() {
-    const due = Math.min(this.clip.length, (performance.now() - this.at) * 12 + AHEAD);
-    while (this.i < due) { const s = this.clip.subarray(this.i, this.i + 144), p = new Uint8Array(8 + 2 * s.length), v = new DataView(p.buffer); v.setUint32(0, mic.idx >>> 0, true); v.setUint16(4, s.length, true); for (let k = 0; k < s.length; k++) v.setInt16(8 + 2 * k, s[k], true); mic.idx += s.length; this.i += s.length; radio.send(T_AUDIO_TX, p).catch(() => {}); }
-    if (this.i >= this.clip.length && performance.now() - this.at > this.clip.length / 12 + 150) { clearInterval(this.timer); this.cb.unkey(); if (this.left > 0) { this.next = Date.now() + this.gap * 1000; this.set('wait'); } else this.set(''); }
+    const t = performance.now() - this.at, due = Math.min(this.out.length, t * 12 + Math.min(700, Math.max(0, (t - 200) * 6)));     // once it runs, 700 more in its ring of 2048
+    while (this.i < due) { const s = this.out.subarray(this.i, this.i + 144), p = new Uint8Array(8 + 2 * s.length), v = new DataView(p.buffer); v.setUint32(0, mic.idx >>> 0, true); v.setUint16(4, s.length, true); for (let k = 0; k < s.length; k++) v.setInt16(8 + 2 * k, s[k], true); mic.idx += s.length; this.i += s.length; radio.send(T_AUDIO_TX, p).catch(() => {}); }
+    if (this.i >= this.out.length) { clearInterval(this.timer); this.cb.unkey(); if (this.left > 0) { this.next = Date.now() + this.gap * 1000; this.set('wait'); } else this.set(''); }
   }
   tick() { if (this.state === 'wait' && Date.now() >= this.next && !radio.transmitting) this.call(); }
   stop() { const s = this.state; if (!s) return; clearInterval(this.timer); if (s === 'rec') { mic.tap = null; mic.send(false); } this.state = ''; if (s === 'send') this.cb.unkey(); this.cb.onChange(); }
