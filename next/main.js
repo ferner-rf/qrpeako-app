@@ -1,12 +1,13 @@
 // User interface (docs/app-concept.md): one mode choice sets everything, one main button, the board is the truth.
-import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=460d864';
-import { txReasons, txStates } from './proto.js?v=460d864';
-import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=460d864';
-import { Digi, MODES, every250 } from './digi.js?v=460d864';
-import { player, mic } from './audio.js?v=460d864';
-import { Waterfall } from './waterfall.js?v=460d864';
-import { country, gridLL, path } from './geo.js?v=460d864';
-import { Log, adif, bandName } from './log.js?v=460d864';
+import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=a30e3a2';
+import { txReasons, txStates } from './proto.js?v=a30e3a2';
+import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=a30e3a2';
+import { Digi, MODES, every250 } from './digi.js?v=a30e3a2';
+import { player, mic } from './audio.js?v=a30e3a2';
+import { Waterfall } from './waterfall.js?v=a30e3a2';
+import { country, gridLL, path } from './geo.js?v=a30e3a2';
+import { Log, adif, bandName } from './log.js?v=a30e3a2';
+import { Morse, FILTERS } from './morse.js?v=a30e3a2';
 /* global FT8 */
 const $ = i => document.getElementById(i), all = (s, f) => document.querySelectorAll(s).forEach(f);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -15,13 +16,14 @@ const mhz = f => (f / 1e6).toFixed(5), utc = t => new Date(t).toISOString().slic
 // usual frequencies per band; the bands and their edges come from the board (caps)
 const DIAL = { FT8: { '80m': 3573e3, '60m': 5357e3, '40m': 7074e3, '30m': 10136e3, '20m': 14074e3, '17m': 18100e3, '15m': 21074e3, '12m': 24915e3, '10m': 28074e3 },
   FT4: { '80m': 3575e3, '40m': 7047.5e3, '30m': 10140e3, '20m': 14080e3, '17m': 18104e3, '15m': 21140e3, '12m': 24919e3, '10m': 28180e3 },
+  CW: { '80m': 3560e3, '40m': 7030e3, '30m': 10116e3, '20m': 14060e3, '17m': 18086e3, '15m': 21060e3, '12m': 24906e3, '10m': 28060e3 },
   voice: { '80m': 3690e3, '60m': 5354e3, '40m': 7090e3, '20m': 14285e3, '17m': 18130e3, '15m': 21285e3, '12m': 24950e3, '10m': 28360e3 } };
 const secs = v => (v > -0.05 ? '+' : '−') + Math.abs(v).toFixed(1) + ' s';
-const NAMES = { voice: 'Voice', FT8: 'FT8', FT4: 'FT4' };
+const NAMES = { voice: 'Voice', CW: 'CW', FT8: 'FT8', FT4: 'FT4' };
 const st = { view: 'radio', mode: store.get('n-mode', 'FT8'), band: store.get('n-band', '20m'), side: 'usb', zoom: true, last: store.get('n-last', {}), call: '', grid: '', level: 0.3, ptt: null, want: false,
              lock: store.get('n-lock', false), only: store.get('n-only', false), auto: true, slots: [], seenGrid: new Map(), dt: null, swr: null, note: '', started: false, console: '' };
 const log = new Log(store), wf = new Waterfall($('spec'), $('wf'));
-const digital = () => st.mode !== 'voice', full = () => radio.caps.board === 3 ? 5 : 5.4;      // W at full level (Rev 0.1 measured, Rev 0.3 design value)
+const digital = () => st.mode === 'FT8' || st.mode === 'FT4', isCw = () => st.mode === 'CW', full = () => radio.caps.board === 3 ? 5 : 5.4;      // W at full level (Rev 0.1 measured, Rev 0.3 design value)
 const watts = l => full() * l * l, W = p => p < 1 ? p.toFixed(2) + ' W' : p.toFixed(1) + ' W';
 
 let tt; function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(tt); tt = setTimeout(() => { $('toast').hidden = true; }, 6000); }
@@ -60,8 +62,15 @@ function answer(d, parity) {
   panel(); ui();
 }
 
+/* ---- CW: decoder and text to the board's keyer */
+const morse = new Morse({
+  onSend: () => ui(), onError: toast, allowed: () => allowed(), my: () => st.call || (toast('Enter your call first.'), show('setup'), ''),
+  onLog(his, sent, rcvd) { log.add({ t: new Date().toISOString(), call: his, grid: '', sent, rcvd, f: radio.wanted, mode: 'CW', my: st.call, mygrid: st.grid, w: +watts(outLevel()).toFixed(2) }); toast(`${his} is in the log.`); },
+  onPitch(off) { if (!busy()) tune(radio.wanted + off); }, onFilter: () => marks(), store,
+});
+
 /* ---- transmit: one way in, one way out */
-const edgeOk = () => { const b = radio.band(), up = !(st.side === 'lsb' && !digital()), e = radio.wanted + (up ? 3000 : -3000); return b && e >= b.lo && e <= b.hi; };
+const edgeOk = () => { const b = radio.band(); if (isCw()) return b && radio.wanted >= b.lo + 100 && radio.wanted <= b.hi - 100; const up = !(st.side === 'lsb' && !digital()), e = radio.wanted + (up ? 3000 : -3000); return b && e >= b.lo && e <= b.hi; };
 function allowed() {
   if (!radio.link) { toast('Connect the radio first.'); return false; }
   if (!edgeOk()) { toast('Not sent: this frequency is outside the amateur band.'); return false; }
@@ -77,23 +86,24 @@ async function talk() {
   mic.send(true); radio.cmd('ptt on'); ui();
 }
 function hush(tell = true) { st.want = false; if (!st.ptt) return; st.ptt.ka(); st.ptt = null; mic.send(false); if (tell) radio.cmd('ptt off'); ui(); }
-const foreign = () => radio.transmitting && !st.ptt && !digi.tx, busy = () => st.ptt || digi.tx || qso.on || foreign();
-function stopAll() { if (foreign()) radio.cmd('tx off'); if (qso.on || digi.tx) digi.halt(); hush(); ui(); }
+const foreign = () => radio.transmitting && !st.ptt && !digi.tx && !morse.tx, busy = () => st.ptt || digi.tx || qso.on || morse.tx || foreign();
+function stopAll() { if (morse.tx) morse.stop(); else if (foreign()) radio.cmd('tx off'); if (qso.on || digi.tx) digi.halt(); hush(); ui(); }
 function press() {
   $('toast').hidden = true;
   if (!radio.link) return doConnect();
   if (busy()) return stopAll();
-  if (digital()) callCq(); else talk();
+  if (isCw()) morse.go(); else if (digital()) callCq(); else talk();
 }
-const release = () => { if (!digital() && !st.lock) hush(); };
+const release = () => { if (st.mode === 'voice' && !st.lock) hush(); };
 
 /* ---- tuning, mode, band */
 let tuneT = 0, tuneF = 0;
-function tune(f) {
+function tune(f, zero = false) {
   if (busy()) return toast('Stop transmitting before you tune.');
   radio.wanted = tuneF = Math.round(f / 10) * 10;
   if (!tuneT) tuneT = setTimeout(() => { tuneT = 0; radio.cmd(`tune ${tuneF}`, true); }, 60);         // a drag sends at most 16 a second
   const b = radio.band(tuneF); if (b) { st.band = b.name; st.last[st.mode + st.band] = tuneF; store.set('n-last', st.last); store.set('n-band', st.band); }
+  if (isCw()) morse.tuned(zero);
   viewRange(); ui();
 }
 function setMode(mode, band = st.band) {
@@ -101,12 +111,12 @@ function setMode(mode, band = st.band) {
   if (!radio.caps.bands.some(b => b.name === band)) band = radio.caps.bands[0].name;
   if (!DIAL[mode][band]) { const was = mode; mode = 'FT8'; toast(`${NAMES[was]} is not used on ${band.replace('m', ' m')}. Switched to FT8.`); }
   const change = mode !== st.mode; Object.assign(st, { mode, band }); store.set('n-mode', mode); store.set('n-band', band);
-  const f = mode === 'voice' && st.last[mode + band] || DIAL[mode][band];
+  const f = (mode === 'voice' || mode === 'CW') && st.last[mode + band] || DIAL[mode][band];
   if (change) st.zoom = mode !== 'voice';
-  st.side = mode === 'voice' && f < 10e6 && band !== '60m' ? 'lsb' : 'usb';
-  radio.cmd(`mode ${st.side}`, true); radio.cmd('filter 2.8k', true); st.filter = '2.8k';
+  st.side = mode === 'CW' ? 'cw' : mode === 'voice' && f < 10e6 && band !== '60m' ? 'lsb' : 'usb';
+  radio.cmd(`mode ${st.side}`, true); st.filter = mode === 'CW' ? morse.filter : '2.8k'; radio.cmd(`filter ${st.filter}`, true);
   st.slots = []; st.swr = null; qso.reset();
-  if (mode === 'voice') digi.on = false; else { digi.start(mode); if (radio.link && radio.link.hint) radio.link.hint({ mode }); }
+  if (!digital()) digi.on = false; else { digi.start(mode); if (radio.link && radio.link.hint) radio.link.hint({ mode }); }
   wf.clear('audio'); tune(f); panel();
 }
 const sideband = () => digital() ? 'usb' : st.side;
@@ -118,6 +128,7 @@ function viewRange() {
 function marks() {
   const { a, z } = wf, x = f => (f - a) / (z - a) * 100, inFt8 = digital() && st.zoom; let h = '';
   if (inFt8) h += `<div class="mine" style="left:${x(a + digi.hz)}%;width:${digi.m.bw / 30}%"><span>TX</span></div>`;
+  else if (isCw()) h += `<div class="pass" style="left:${x(radio.wanted - FILTERS[morse.filter] / 2)}%;width:${FILTERS[morse.filter] / (z - a) * 100}%"></div>`;
   else { const bw = 2800, l = sideband() === 'lsb' ? radio.wanted - bw : sideband() === 'am' ? radio.wanted - bw : radio.wanted, w = sideband() === 'am' ? 2 * bw : bw; h += `<div class="pass" style="left:${x(l)}%;width:${w / (z - a) * 100}%"></div>`; }
   const d = st.zoom ? digital() ? 500 : 2000 : 20e3; for (let f = Math.ceil((a + 1) / d) * d; f < z; f += d) if (x(f) > 5 && x(f) < 95) h += `<span class="tick" style="left:${x(f)}%">${inFt8 ? Math.round(f - a) : (f / 1e6).toFixed(3)}</span>`;
   if (digital()) {
@@ -148,6 +159,7 @@ function qsoHtml() {
 ${qso.callers.length ? `<div class="wait">Also calling you: ${qso.callers.map((c, i) => `<button data-c="${i}">${esc(c.from)} ${report(c.d.snr)}</button>`).join(' ')}</div>` : ''}`.replace(`Try 0 of`, 'Try 1 of');
 }
 function panel() {
+  if (isCw()) return morse.panel($('panel'));
   if (!digital()) {
     if ($('mg')) return;
     $('panel').innerHTML = `<h2>Voice</h2><div class="row"><label for="side">Sideband</label><select id="side"><option value="usb">USB</option><option value="lsb">LSB</option><option value="am">AM, receive only</option></select></div>
@@ -198,18 +210,18 @@ function why() {                                              // reason for less
 }
 function ui() {
   const s = radio.status, g = $('go'), air = !!s && s.txState === 2, f = foreign(), b = busy(), now = Date.now() / 1000, m = digi.m;
-  document.body.classList.toggle('air', air || !!digi.tx || !!st.ptt);
+  document.body.classList.toggle('air', air || !!digi.tx || !!st.ptt || !!morse.tx);
   $('band').textContent = (radio.band() ? radio.band().name.replace('m', ' m') : 'No band') + ' ▾'; if (document.activeElement !== $('freq')) $('freq').value = mhz(radio.wanted);
   all('[data-m]', e => e.setAttribute('aria-pressed', e.dataset.m === st.mode)); all('[data-z]', e => e.setAttribute('aria-pressed', !!+e.dataset.z === st.zoom));
-  g.className = !radio.link ? 'plain' : b ? (air || digi.tx || st.ptt ? 'run air' : 'run') : '';
-  g.textContent = !radio.link ? 'Connect radio' : f ? 'Stop' : st.ptt ? st.lock ? 'Stop' : 'Release to stop' : b ? 'Stop' : digital() ? 'Call CQ' : st.side === 'am' ? 'AM: receive only' : st.lock ? 'Talk' : 'Hold to talk';
+  g.className = !radio.link ? 'plain' : b ? (air || digi.tx || st.ptt || morse.tx ? 'run air' : 'run') : '';
+  g.textContent = !radio.link ? 'Connect radio' : f ? 'Stop' : st.ptt ? st.lock ? 'Stop' : 'Release to stop' : b ? 'Stop'  : isCw() ? morse.label() : digital() ? 'Call CQ' : st.side === 'am' ? 'AM: receive only' : st.lock ? 'Talk' : 'Hold to talk';
   $('trydemo').hidden = !!radio.link;
   const left = m.slot - now % m.slot + (digi.parity(now) === qso.parity ? m.slot : 0);
   $('say').textContent = !radio.link ? 'Chrome or Edge, USB cable to the radio' : f ? `${['', 'The app', 'Another program', 'The console'][s.pttSrc] || 'Another source'} is transmitting`
-    : digi.tx ? 'Sending: ' + digi.tx.msg : st.ptt ? `On the air, ${mhz(radio.wanted)} MHz` : qso.on ? qso.hold ? `Waiting for ${qso.his}` : `Next in ${Math.max(0, Math.ceil(left > m.slot * 2 - 0.3 ? 0 : left))} s: ${qso.message}`
+    : morse.tx ? 'Sending: ' + morse.tx.text : digi.tx ? 'Sending: ' + digi.tx.msg : st.ptt ? `On the air, ${mhz(radio.wanted)} MHz` : qso.on ? qso.hold ? `Waiting for ${qso.his}` : `Next in ${Math.max(0, Math.ceil(left > m.slot * 2 - 0.3 ? 0 : left))} s: ${qso.message}`
     : s && s.dryRun ? 'Test firmware: nothing is transmitted' : digital() && st.note ? st.note : why() ? `${W(watts(outLevel()))}, ${why()}` : '';
   $('pwrb').textContent = W(watts(outLevel())); $('volb').textContent = !player.on ? 'Listen' : player.muted ? 'Muted' : 'Volume';
-  if (radio.wanted) { const up = sideband() !== 'lsb', o = air ? 0 : wf.over(up ? radio.wanted : radio.wanted - 2800, up ? radio.wanted + 2800 : radio.wanted); $('smb').style.width = Math.min(100, o * 1.6) + '%'; $('smt').textContent = air ? 'TX' : `+${Math.round(o)} dB`; }
+  if (radio.wanted) { const up = sideband() !== 'lsb', o = air ? 0 : isCw() ? wf.over(radio.wanted - 150, radio.wanted + 150) : wf.over(up ? radio.wanted : radio.wanted - 2800, up ? radio.wanted + 2800 : radio.wanted); $('smb').style.width = Math.min(100, o * 1.6) + '%'; $('smt').textContent = air ? 'TX' : `+${Math.round(o)} dB`; }
   $('pwrt').textContent = `Wanted ${W(watts(st.level))}${why() ? `, now ${W(watts(outLevel()))}, ${why()}` : ''}.`;
 }
 
@@ -236,9 +248,9 @@ const VIEWS = {
       card('Sound', D, field('su-out', 'Listen on', '<select id="su-out"></select>') + field('su-in', 'Microphone', '<select id="su-in"></select>') + '<button id="su-names">Show device names</button>') +
       card('USB supply', 'Until the radio restarts', `<p id="su-cap"></p>${field('su-ovr', 'Lift the limit', '<input type="checkbox" id="su-ovr">')}<p class="dim">Only with a supply that can deliver 2.5 A. A weak port may switch off. The protection of the radio stays active.</p>`) +
       card('Display and app', D, field('su-th', 'Appearance', '<select id="su-th"><option value="">As the system</option><option value="light">Light</option><option value="dark">Dark</option></select>') + field('su-auto', 'Connect by itself', '<input type="checkbox" id="su-auto">')) +
-      card('Not moved yet', '', '<p>CW, WSPR, the antenna analyser and the crystal calibration are still in the previous app. Station data and log are shared.</p><a class="btn" id="old" href="../index.html">Open the previous app</a>') +
+      card('Not moved yet', '', '<p>WSPR, the antenna analyser and the crystal calibration are still in the previous app. Station data and log are shared.</p><a class="btn" id="old" href="../index.html">Open the previous app</a>') +
       card('About', '', `<p id="su-about"></p>${radio.link ? '<button id="su-off">Disconnect</button>' : ''}<div class="maker">${document.querySelector('#maker').innerHTML}</div><p><a href="../impressum.html">Legal notice and privacy</a></p>`) + '</div>';
-    const save = (k, v) => { st[k] = v; radio.cmd(`station ${k} ${v || '-'}`, true); store.set('ft8' + k, v); panel(); };
+    const save = (k, v) => { st[k] = v; radio.myCall = st.call; radio.cmd(`station ${k} ${v || '-'}`, true); store.set('ft8' + k, v); panel(); };
     $('su-call').onchange = e => { const v = e.target.value = e.target.value.trim().toUpperCase(); if (v && !FT8.stdCall6(v)) toast('FT8 needs a standard call such as OE3XYZ.'); save('call', v); };
     $('su-grid').onchange = e => { const v = e.target.value.trim(), g = e.target.value = v.slice(0, 4).toUpperCase() + v.slice(4).toLowerCase(); if (g && !gridLL(g)) return toast('A locator looks like JN88 or JN88ee.'); save('grid', g); };
     $('su-th').value = theme; $('su-th').onchange = e => { store.set('theme', e.target.value); applyTheme(); };
@@ -269,25 +281,27 @@ const applyTheme = () => { const t = store.get('theme', ''); if (t) document.doc
 
 /* ---- the radio talks */
 radio.on('spectrum', sp => { wf.feedBand(sp); if (!st.zoom && Math.abs((wf.a + wf.z) / 2 - sp.fLo) > 1) viewRange(); });
-radio.on('audio', a => { player.push(a); digi.audio(a); if (digital() && !radio.transmitting) wf.feedAudio(a.s, radio.wanted); });
+radio.on('audio', a => { player.push(a); digi.audio(a); if (isCw()) morse.audio(a.s, radio.transmitting); if (digital() && !radio.transmitting) wf.feedAudio(a.s, radio.wanted); });
 radio.on('status', s => {
   if (!st.started) { st.started = true; if (radio.link.kind === 'usb') { if (!s.rxEn && !s.paOn) radio.cmd('rx on', true); if (!s.running) radio.cmd('rx start adc', true); } }
   if (!tuneT && Math.abs(s.wanted - radio.wanted) > 5 && Date.now() - st.setAt > 1500) { radio.wanted = s.wanted; const b = radio.band(); if (b) st.band = b.name; viewRange(); }   // tuned from outside (CAT)
   if (s.swr !== undefined) st.swr = s.swr;
   if (st.ptt) { if (radio.transmitting) st.ptt.seen = true; else if (st.ptt.seen) { hush(false); toast('The radio stopped transmitting: ' + txReasons[s.txReason] + '.'); } }
   if (digi.tx && s.txState === 0 && s.txReason > 1 && Date.now() / 1000 - digi.tx.at > 0.6) { digi.halt(); toast('The radio stopped transmitting: ' + txReasons[s.txReason] + '.'); }
+  if (morse.tx) morse.status(s);
   mic.rate(s); player.apply(); tele(); ui(); raw();
 });
 radio.on('caps', () => { st.setAt = Date.now(); setMode(st.mode, st.band); });
-radio.on('station', s => { if (radio.link.kind === 'usb') { st.call = s.call; st.grid = s.grid; } st.level = Math.max(0.05, Math.min(1, s.power)); $('pwr').value = st.level; panel(); });
+radio.on('station', s => { if (radio.link.kind === 'usb') { st.call = s.call; st.grid = s.grid; } radio.myCall = st.call; st.level = Math.max(0.05, Math.min(1, s.power)); $('pwr').value = st.level; panel(); });
 radio.on('text', t => {
   if (/^caps:/.test(t)) return; conlog(t);
-  const p = t.match(/^ptt on: (.+)/m); if (p && !/^ok/.test(p[1])) { digi.halt(); hush(false); toast('The radio refused to transmit: ' + p[1] + '.'); }
+  const p = t.match(/^ptt on: (.+)/m); if (/^cw send: refused/m.test(t)) morse.refused();
+  if (p && !/^ok/.test(p[1])) { digi.halt(); hush(false); toast('The radio refused to transmit: ' + p[1] + '.'); }
   else if (/^refused|: refused|^cannot /i.test(t)) toast('Radio: ' + t.trim().split('\n')[0]);
 });
 radio.on('log', conlog);
 radio.on('link', w => {
-  if (w) toast(w); hush(false); digi.halt(); st.started = false; st.setAt = Date.now(); st.slots = []; st.dt = st.swr = null; mic.stop(); if (!radio.link) player.stop();
+  if (w) toast(w); hush(false); digi.halt(); morse.reset(); st.started = false; st.setAt = Date.now(); st.slots = []; st.dt = st.swr = null; mic.stop(); if (!radio.link) player.stop();
   document.body.classList.toggle('demo', !!radio.link && radio.link.kind === 'demo');
   $('link').textContent = radio.link ? radio.link.kind === 'demo' ? 'Demo, nothing is transmitted' : radio.name : 'Not connected'; $('off').hidden = !radio.link;
   if (radio.link) setTimeout(() => { if (radio.link && radio.caps.old) setMode(st.mode, st.band); }, 1200);      // firmware without caps
@@ -305,7 +319,7 @@ $('pwrb').onclick = () => pop('pwrp'); $('band').onclick = () => { pop('bandpop'
 $('bandpop').onclick = e => { const b = e.target.dataset.b; if (b) { $('bandpop').hidden = true; setMode(st.mode, b); } };
 $('vol').oninput = e => { player.volume = +e.target.value; store.set('n-vol', player.volume); player.apply(); }; $('mute').onchange = e => { player.muted = e.target.checked; player.apply(); ui(); }; $('soff').onclick = () => { player.stop(); store.set('listening', false); $('volp').hidden = true; ui(); };
 let pt; $('pwr').oninput = e => { st.level = +e.target.value; radio.cmd(`txb limit ${st.level.toFixed(2)}`, true); clearTimeout(pt); pt = setTimeout(() => radio.cmd(`station power ${st.level.toFixed(2)}`, true), 3000); ui(); };
-const step = d => tune(radio.wanted + d * (digital() ? 1000 : 100)); $('up').onclick = () => step(1); $('dn').onclick = () => step(-1);
+const step = d => tune(radio.wanted + d * (digital() ? 1000 : isCw() ? 50 : 100)); $('up').onclick = () => step(1); $('dn').onclick = () => step(-1);
 $('freq').onchange = e => { let f = parseFloat(e.target.value.replace(',', '.')); e.target.blur(); if (!f) return ui(); f = f < 100 ? f * 1e6 : f < 1e5 ? f * 1e3 : f; if (f < 1e6 || f > 30e6) { toast('The radio receives from 1 to 30 MHz.'); return ui(); } tune(f); };
 $('trydemo').onclick = () => demo(); $('off').onclick = () => { stopAll(); disconnect(); };
 $('tele').onclick = e => { const b = e.target.closest('button'); if (b) toast(b.dataset.t); };
@@ -318,9 +332,9 @@ document.addEventListener('click', e => {
 });
 let drag = null; const S = $('stage'), ftz = () => digital() && st.zoom, at = e => { const r = S.getBoundingClientRect(); return wf.a + (e.clientX - r.left) / r.width * (wf.z - wf.a); };
 S.onpointerdown = e => { if (e.target.closest('button') || !radio.link) return; drag = { x: e.clientX, f: radio.wanted, moved: false }; S.setPointerCapture(e.pointerId); };
-S.onpointermove = e => { if (!drag || ftz()) return; const d = e.clientX - drag.x; if (Math.abs(d) > 6) drag.moved = true; if (drag.moved && !busy()) tune(Math.round((drag.f + (st.zoom ? -1 : 1) * d * (wf.z - wf.a) / S.clientWidth) / 100) * 100); };
+S.onpointermove = e => { if (!drag || ftz()) return; const d = e.clientX - drag.x; if (Math.abs(d) > 6) drag.moved = true; if (drag.moved && !busy()) tune(Math.round((drag.f + (st.zoom ? -1 : 1) * d * (wf.z - wf.a) / S.clientWidth) / (isCw() ? 10 : 100)) * (isCw() ? 10 : 100)); };
 S.onpointerup = e => {
-  if (drag && !drag.moved) { if (ftz()) { if (busy()) toast('Stop first, then choose another TX frequency.'); else { st.auto = false; digi.hz = Math.round(Math.max(200, Math.min(2800, at(e) - radio.wanted))); panel(); } } else tune(Math.round((at(e) + (digital() ? 0 : sideband() === 'lsb' ? 1400 : sideband() === 'usb' ? -1400 : 0)) / 100) * 100); }
+  if (drag && !drag.moved) { if (ftz()) { if (busy()) toast('Stop first, then choose another TX frequency.'); else { st.auto = false; digi.hz = Math.round(Math.max(200, Math.min(2800, at(e) - radio.wanted))); panel(); } } else if (isCw()) tune(wf.peak(at(e), 6 * (wf.z - wf.a) / S.clientWidth + 100), true); else tune(Math.round((at(e) + (digital() ? 0 : sideband() === 'lsb' ? 1400 : sideband() === 'usb' ? -1400 : 0)) / 100) * 100); }
   drag = null; }; S.onpointercancel = () => { drag = null; };
 S.addEventListener('wheel', e => { e.preventDefault(); if (!ftz()) step(e.deltaY < 0 ? 1 : -1); }, { passive: false });
 const G = $('go'); G.onpointerdown = e => { if (e.button) return; e.preventDefault(); if (radio.link) { G.setPointerCapture(e.pointerId); press(); } }; G.onpointerup = G.onpointercancel = release; G.oncontextmenu = e => e.preventDefault();

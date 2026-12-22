@@ -36,7 +36,7 @@ export class Waterfall {
     this.wc.drawImage(this.wf, 0, 0, W, H - 1, 0, 1, W, H - 1); this.line(row, 0, s.floor); this.trace(s);
   }
   at(r, x) {                                                            // strongest bin under pixel x
-    const hz = (this.z - this.a) / W, i = Math.floor((this.a + x * hz - r.f0) / r.bin), e = Math.max(i, Math.floor((this.a + (x + 1) * hz - r.f0) / r.bin) - 1);
+    const hz = (this.z - this.a) / W, i = Math.floor((this.a + x * hz - r.f0) / r.bin + 0.5), e = Math.max(i, Math.floor((this.a + (x + 1) * hz - r.f0) / r.bin + 0.5) - 1);
     let m = -200; for (let k = Math.max(0, i); k <= e && k < r.db.length; k++) if (r.db[k] > m) m = r.db[k];
     return m;
   }
@@ -51,6 +51,13 @@ export class Waterfall {
     g.strokeStyle = '#6cc5f2'; g.lineWidth = 1.6; g.stroke(); g.lineTo(W, 160); g.lineTo(0, 160); g.fillStyle = 'rgba(108,197,242,.18)'; g.fill();
   }
   redraw() { const s = this.src[this.use]; this.wc.clearRect(0, 0, W, H); s.rows.forEach((r, y) => this.line(r, y, s.floor)); this.trace(s); }
+  // frequency of the strongest line within +-w of f (between the bins), or f itself without a line 6 dB over the noise
+  peak(f, w) {
+    const s = this.src.band; if (!s.avg) return f; const { f0, bin, db } = s.avg; let k = -1;
+    for (let i = Math.max(1, Math.ceil((f - w - f0) / bin)); i <= (f + w - f0) / bin && i < db.length - 1; i++) if (k < 0 || db[i] > db[k]) k = i;
+    if (k < 0 || db[k] < s.floor + 6) return f; const a = db[k - 1], b = db[k], c = db[k + 1];
+    return f0 + (k + Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / (a - 2 * b + c || 1)))) * bin;
+  }
   // signal in [lo, hi] over the noise floor, dB
   over(lo, hi) { const s = this.src.band; if (!s.avg) return 0; let m = -200; for (let i = Math.max(0, Math.floor((lo - s.avg.f0) / s.avg.bin)); i <= (hi - s.avg.f0) / s.avg.bin && i < s.avg.db.length; i++) m = Math.max(m, s.avg.db[i]); return Math.max(0, m - s.floor); }
 }

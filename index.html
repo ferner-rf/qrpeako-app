@@ -469,10 +469,10 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
   <button id="mmute">Mute</button>
   <button id="mptt" class="ptt" aria-pressed="false">PTT</button>
 </div>
-<script src="ft8.js?v=460d864"></script>
-<script src="ft4.js?v=460d864"></script>
-<script src="wspr.js?v=460d864"></script>
-<script src="cw.js?v=460d864"></script>
+<script src="ft8.js?v=a30e3a2"></script>
+<script src="ft4.js?v=a30e3a2"></script>
+<script src="wspr.js?v=a30e3a2"></script>
+<script src="cw.js?v=a30e3a2"></script>
 <script>
 'use strict';
 // ---------------------------------------------------------------- protocol (docs/usb-protocol.md)
@@ -1385,7 +1385,7 @@ function ft8Tick() {
   }
   if (have < m.need) { $('ft8st').textContent = `slot ${hms(slot)}: only ${(have / 12000).toFixed(1)} s of audio, not decoded`; return; }
   if (!F.worker) {
-    F.worker = new Worker('ft8worker.js?v=460d864');
+    F.worker = new Worker('ft8worker.js?v=a30e3a2');
     F.worker.onmessage = e => ft8Result(e.data);
     F.worker.onerror = e => { F.busy = false; log('FT8 worker: ' + e.message); };
   }
@@ -1703,15 +1703,15 @@ const cwClean = t => t.toUpperCase().replace(/[^A-Z0-9.,?/=+\- ]/g, '').replace(
 const CWD = { dec: null, line: null, lastT: 0, info: null };
 function cwFeed(s) {
   if (S.mode !== 'cw') return;
-  if (!CWD.dec) CWD.dec = new CW.CwMulti(cwRx);
+  if (!CWD.dec) CWD.dec = new CW.CwDecoder(cwRx);
   const x = new Float32Array(s.length);
   for (let i = 0; i < s.length; i++) x[i] = s[i] / 32768;
   CWD.dec.push(x);
   const i = CWD.dec.info();
-  if (CWD.zeroUntil && Date.now() < CWD.zeroUntil && i.snrDb >= 15 && Math.abs(i.pitch - 600) >= 5 && CWD.dec.d.some(d => d.marks.length >= 4)) {
+  if (CWD.zeroUntil && Date.now() < CWD.zeroUntil && i.open && Math.abs(i.pitch - 600) >= 5 && CWD.dec.marks >= 4) {
     CWD.zeroUntil = 0; cwZeroBeat();
   }
-  $('cwrx').textContent = i.snrDb >= 13 ? `decoder: ${i.wpm} wpm, ${i.snrDb} dB, tone ${i.pitch} Hz` : `decoder: waiting for a signal (tone ${i.pitch} Hz)`;
+  $('cwrx').textContent = i.open ? `decoder: ${i.wpm} wpm, ${i.snrDb} dB, tone ${i.pitch} Hz` : `decoder: waiting for a signal (tone ${i.pitch} Hz)`;
 }
 // a new frequency in CW mode: a fresh decoder, and once it has the station's tone, zero beat on 600 Hz
 function cwRetuned() {
@@ -1720,7 +1720,7 @@ function cwRetuned() {
 function cwZeroBeat() {
   const p = CWD.dec.info().pitch;
   if (Math.abs(p - 600) >= 5) tune(S.wanted + Math.round(p - 600), true);   // the carrier is p - 600 Hz from the shown frequency
-  CWD.dec.d.forEach(d => { d.pitch = 600; });
+  CWD.dec.setPitch(600);
 }
 // scope: the board's spectrum (91.55 Hz bins) over +-5 kHz around the shown frequency as a waterfall
 const CWS = { span: 10000, lastF: null };
@@ -2424,7 +2424,7 @@ function wsprTick() {
       if (have < 100 * 12000) $('wsprst').textContent = `period ${hm(period)}: only ${(have / 12000).toFixed(0)} s of audio, not decoded`;
       else {
         if (!WS.worker) {
-          WS.worker = new Worker('wsprworker.js?v=460d864');
+          WS.worker = new Worker('wsprworker.js?v=a30e3a2');
           WS.worker.onmessage = e => wsprResult(e.data);
           WS.worker.onerror = e => { WS.busy = false; log('WSPR worker: ' + e.message); };
         }

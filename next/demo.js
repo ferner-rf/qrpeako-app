@@ -1,7 +1,7 @@
 // Simulated board: the same frames as the real one (docs/usb-protocol.md), nine bands, telemetry of STATUS version 6 and
 // stations that answer in FT8 / FT4, so that a whole contact can be tried without a radio. Nothing is transmitted.
-import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT } from './proto.js?v=460d864';
-/* global FT8, FT4 */
+import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT } from './proto.js?v=a30e3a2';
+/* global FT8, FT4, CW */
 function loPlan(wanted, cur, forceRef = 0) {   // firmware/src/clocks/lo_plan.c rule, 25 MHz crystal
   const X = 25e6, lo = 3000, hi = 38000, centre = (lo + hi) / 2;
   const evalS = s => { const f = X * s.fb / (s.r * s.p1 * s.p2 * 2 * s.n); return { ...s, f, off: wanted - f, vco: X * s.fb / s.r }; };
@@ -32,11 +32,18 @@ const BANDS = [['80m', 3500000, 3800000, 3573000, 3575000, 3690000, 7.5], ['60m'
   ['40m', 7000000, 7200000, 7074000, 7047500, 7090000, 1.3], ['30m', 10100000, 10150000, 10136000, 10140000, 0, 2.4], ['20m', 14000000, 14350000, 14074000, 14080000, 14285000, 1.4],
   ['17m', 18068000, 18168000, 18100000, 18104000, 18130000, 2.6], ['15m', 21000000, 21450000, 21074000, 21140000, 21285000, 1.5], ['12m', 24890000, 24990000, 24915000, 24919000, 24950000, 3.4],
   ['10m', 28000000, 29700000, 28074000, 28180000, 28360000, 1.2]];
+const CWDIAL = { '80m': 3560e3, '40m': 7030e3, '30m': 10116e3, '20m': 14060e3, '17m': 18086e3, '15m': 21060e3, '12m': 24906e3, '10m': 28060e3 };
+// key pattern of a text, one entry per dot length
+const units = t => [...(t.split(' ').map(w => [...w].map(c => [...CW.MORSE[c]].map(e => e === '-' ? '111' : '1').join('0')).join('000')).join('0000000') + '0000000')].map(Number);
+const CWST = [[0, 20, 'CQ CQ DE DL1ABC DL1ABC K          '], [1300, 25, 'CQ TEST F5ABC F5ABC TEST       '], [-2100, 16, 'G4XYZ DE OH2ABC GM UR RST 579 579 = NAME TIMO = BK        ']];
 const CALLS = [['DL1ABC', 'JO62'], ['F5ABC', 'JN18'], ['G4XYZ', 'IO91'], ['K1ABC', 'FN42'], ['JA1ABC', 'PM95'], ['SP9ABC', 'JO90'], ['EA3ABC', 'JN11'], ['VK2XYZ', 'QF56'], ['OH2ABC', 'KP20'], ['PY2ABC', 'GG66']];
 
 export function startDemo(push) {
   const dec = new TextDecoder(), enc = new TextEncoder(), N = 1024, bin = 93750 / N;
-  const st = { wanted: 14074000, mode: 1, filter: 0, lo: null, seq: 0, tx: 0, reason: 0, txT0: 0, ka: 0, src: 1, level: 0.9, audio: null, temp: 31, digi: 'FT8', text: '', reply: null, call: '-', grid: '-' };
+  const st = { wanted: 14074000, mode: 1, filter: 0, lo: null, seq: 0, tx: 0, reason: 0, txT0: 0, ka: 0, src: 1, level: 0.9, audio: null, temp: 31, digi: 'FT8', text: '', reply: null, call: '-', grid: '-', cwq: null, cwtx: 0 };
+  const cwKeys = CWST.map(([, , t]) => units(t.trimEnd()).concat(Array(t.length - t.trimEnd().length).fill(0).flatMap(() => [0, 0, 0, 0, 0, 0, 0])));
+  const cwKey = (j, t) => { const k = cwKeys[j], u = Math.floor(t / (1.2 / CWST[j][1])); return k[u % k.length]; };                         // station j, seconds
+  const cwReply = t => { const q = st.cwq; if (!q || t < q.at) return -1; const u = Math.floor((t - q.at) / 0.06); if (u >= q.k.length) { st.cwq = null; return -1; } return q.k[u]; };
   st.lo = loPlan(st.wanted, null);
   const band = () => BANDS.findIndex(b => st.wanted >= b[1] && st.wanted <= b[2]);
   const end = r => { if (st.tx) { st.tx = 3; st.reason = r; setTimeout(() => { st.tx = 0; }, 30); } };
@@ -52,7 +59,8 @@ export function startDemo(push) {
       if (b[5]) [[-26e3, -88], [-11e3, -76], [0, -70], [8e3, -92], [21e3, -80]].forEach(([o, db], j) => {
         if (Math.sin(t / 2.1 + j * 2) > -0.4) for (let k = 0; k < 5; k++) add(b[5] + o + (b[5] < 1e7 && b[0] !== '60m' ? -1 : 1) * (400 + k * 450), 200, db - k * 3 + 9 * Math.sin(t * 9 + k * 2 + j)); });
     }
-    if (st.tx === 2) { if (performance.now() - st.ka > 1500) end(2); else if (performance.now() - st.txT0 > 180000) end(3); }
+    if (b && CWDIAL[b[0]]) { const s = Date.now() / 1000, r = cwReply(s); CWST.forEach(([o], j) => { if (!(j === 0 && (st.cwq || st.cwtx)) && cwKey(j, s)) add(CWDIAL[b[0]] + o, 40, -88 - 5 * j); }); if (r === 1) add(st.wanted, 40, -88); }
+    if (st.tx === 2 && !st.cwtx) { if (performance.now() - st.ka > 1500) end(2); else if (performance.now() - st.txT0 > 180000) end(3); }
     const u = new Uint8Array(36 + N), v = new DataView(u.buffer);
     v.setUint32(0, ++st.seq, true); v.setBigInt64(4, BigInt(Math.round(fLo * 1000)), true); v.setBigInt64(12, BigInt(st.wanted), true);
     v.setFloat32(20, bin, true); v.setFloat32(24, -140, true); v.setFloat32(28, 0.5, true); v.setUint16(32, N, true);
@@ -93,7 +101,14 @@ export function startDemo(push) {
       const n = Math.min(192, due - A.idx), pl = new Uint8Array(8 + 2 * n), v = new DataView(pl.buffer);
       v.setUint32(0, A.idx, true); v.setUint16(4, n, true);
       for (let i = 0; i < n; i++, A.idx++) {
-        const t = A.w0 + A.idx / 12000, slot = Math.floor(t / S) * S;
+        const t = A.w0 + A.idx / 12000;
+        if (st.mode === 3) {
+          let x = 0.03 * (rand() + rand() + rand() - 1.5); const b = BANDS[band()], d = b && CWDIAL[b[0]], r = cwReply(t);
+          if (d) CWST.forEach(([o], j) => { const f = d + o - st.wanted; if (Math.abs(f) < 250) { const e = A.e = A.e || [0, 0, 0, 0]; e[j] += ((j === 0 && (st.cwq || st.cwtx) ? 0 : cwKey(j, t)) - e[j]) * 0.02; x += 0.2 * e[j] * Math.sin(2 * Math.PI * ((600 + f) * A.idx / 12000 % 1)); } });
+          if (r === 1) x += 0.2 * Math.sin(2 * Math.PI * (600 * A.idx / 12000 % 1));
+          v.setInt16(8 + 2 * i, Math.round(32767 * x), true); continue;
+        }
+        const slot = Math.floor(t / S) * S;
         if (!A.cur || A.cur.slot !== slot || A.cur.S !== S) A.cur = { slot, S, buf: slotAudio(slot, S * 12000) };
         v.setInt16(8 + 2 * i, Math.round(32767 * Math.max(-1, Math.min(1, (A.cur.buf[Math.floor((t - slot) * 12000)] || 0) + 0.01 * (rand() + rand() + rand() - 1.5)))), true);
       }
@@ -110,17 +125,24 @@ export function startDemo(push) {
     const a = line.trim().split(/\s+/), k = a.slice(0, 2).join(' ');
     if (a[0] === 'tune') { if (st.tx) return text('refused: transmitting\n'); const f = +a[1], lo = loPlan(f, st.lo); if (!lo) return text('no LO setting in the window\n'); st.wanted = f; st.lo = lo; text(`tuned ${f} Hz\n`); }
     else if (a[0] === 'mode') { st.mode = { iq: 0, usb: 1, lsb: 2, cw: 3, am: 4 }[a[1]] ?? st.mode; text(`mode ${a[1]}\n`); }
-    else if (a[0] === 'filter') { st.filter = Math.max(0, ['2.8k', '2.4k', '1.8k'].indexOf(a[1])); text(`filter ${a[1]}\n`); }
+    else if (a[0] === 'filter') { st.filter = Math.max(0, ['2.8k', '2.4k', '1.8k', '500', '250'].indexOf(a[1])); text(`filter ${a[1]}\n`); }
     else if (a[0] === 'caps') text('caps: board 3 tx on bands ' + BANDS.map((b, i) => `${i + 1}:${b[0]}:${b[1]}:${b[2]}`).join(' ') + '\n');
     else if (a[0] === 'station') { if (a[1] === 'call' || a[1] === 'grid') st[a[1]] = a[2]; if (a[1] === 'power') st.level = +a[2]; text(`station: call ${st.call} grid ${st.grid} power ${st.level.toFixed(2)} ft8hz 1500 xtal +0.00\n`); }
     else if (k === 'txb limit') st.level = +a[2];
     else if (k === 'stream audio') { clearInterval(st.audio && st.audio.timer); st.audio = null; if (a[2] === 'on') { st.audio = { t0: performance.now(), w0: Date.now() / 1000, idx: 0 }; st.audio.timer = setInterval(audioFrames, 10); } }
+    else if (k === 'cw send') {
+      const wpm = +a[2], t = a.slice(3).join(' '), b = BANDS[band()], r = st.tx && !st.cwtx ? 'busy' : st.mode !== 3 ? 'mode' : !b ? 'outside band' : b[6] > 3 ? 'fault' : ''; if (r) return text(`cw send: refused (${r})\n`);
+      if (!st.tx) { st.tx = 2; st.src = 3; st.reason = 0; st.txT0 = performance.now(); st.cwtx = performance.now() + 600; st.cws = ''; } st.cwtx += units(t).length * 1200 / wpm; st.cws += ' ' + t; clearTimeout(st.cwt);
+      const done = () => { const w = st.cws.trim(), my = (w.match(/DE (\S+)/) || [])[1]; st.cwtx = 0; end(1); if (!my) return; const c = /^CQ/.test(w) ? 'OK1ABC' : w.split(' ')[0];
+        st.cwq = { at: Date.now() / 1000 + 0.8, k: units(/^CQ/.test(w) ? `${my} DE ${c} ${c} K` : /73/.test(w) ? 'TU 73 EE' : /RST/.test(w) ? `R ${my} DE ${c} TU UR 579 579 BK` : `${my} DE ${c} GM TU UR 599 599 BK`) }; };
+      st.cwt = setTimeout(done, st.cwtx - performance.now()); text(`cw: sending, ${wpm} wpm\n`);
+    } else if (k === 'cw stop') { if (st.cwtx) { clearTimeout(st.cwt); st.cwtx = 0; end(1); } text('cw: stopping\n'); }
     else if (k === 'ptt ka') st.ka = performance.now();
     else if (k === 'ptt on' || k === 'demo cat') {
       const b = BANDS[band()], edge = st.wanted + (st.mode === 2 ? -3000 : 3000), r = st.tx ? 'busy' : !b || edge < b[1] || edge > b[2] ? 'outside band' : b[6] > 3 ? 'fault' : '';
       if (!r) { st.tx = 1; st.src = k === 'ptt on' ? 1 : 2; st.reason = 0; st.txT0 = st.ka = performance.now(); if (st.src === 2) st.ka += 1e9; setTimeout(() => { if (st.tx === 1) st.tx = 2; }, 47); }
       text(`ptt on: ${r || 'ok'}\n`);
-    } else if (k === 'ptt off' || k === 'tx off') { if (k === 'tx off' || st.src === 1) end(1); }
+    } else if (k === 'ptt off' || k === 'tx off') { if (k === 'tx off') { clearTimeout(st.cwt); st.cwtx = 0; } if (k === 'tx off' || st.src === 1) end(1); }
     else if (a[0] === 'stream' || a[0] === 'xtal') return;
     else text(line === 'help' ? 'Demo: tune, mode, filter, caps, station, ptt on|off\n' : `(demo) ${line}: not simulated\n`);
   }

@@ -1,17 +1,16 @@
-// CW decoder for one signal in the 12 kS/s receive audio (CW mode: the station at about 600 Hz).
-// Own algorithm:
-//   1. pitch: the strongest tone in 300 ... 900 Hz from a 4096-point spectrum every 0.34 s, followed slowly
-//   2. envelope: the audio mixed down at the pitch, averaged over half a dot, one value per 2 ms
-//   3. levels: signal and noise from percentiles of the last 3 s; key down when the envelope is above the
-//      middle (dB) between them, with hysteresis and a minimum hold of a fifth of a dot; no decoding below
-//      a minimum SNR between the two levels (pure noise gives about 8 dB)
-//   4. timing: the dot length from the recent marks (short / long split), marks -> dot / dash, spaces ->
-//      element / character / word gaps; a character is emitted as soon as its gap is long enough
-// Output through onText(text, info): characters and spaces; info = { wpm, snrDb, pitch, uncertain }.
+// CW decoder for one signal in the 12 kS/s receive audio (CW mode: the station at about 600 Hz). Own algorithm:
+//   1. channels: every 5 ms the power in 25 ms windows at 25 Hz steps over the passband
+//   2. pitch: the channel with the most keyed power (a steady carrier does not count), near 600 Hz preferred
+//   3. noise: median of the channels beside the station, at the same moment. The AGC moves signal and noise alike and
+//      clicks are in all channels, so neither looks like a key
+//   4. every step gives log p(key down) / p(key up) (Rice against Rayleigh), no hard threshold
+//   5. a Viterbi search over dots, dashes, gaps and the tree of valid characters, for each speed in a bank; the speed
+//      whose best path explains the last seconds best gives the text. Silence costs nothing and a character has to
+//      earn its place, so noise gives no text.
+// onText(text, info) gets characters and spaces about 1.8 s late; tail() is the text since then,
+// which may still change. info = { wpm, snrDb, pitch, open, uncertain }.
 (function (root) {
 'use strict';
-const FT8 = typeof module !== 'undefined' && module.exports ? require('./ft8.js') : root.FT8;   // FFT
-
 const MORSE = {
   A: '.-', B: '-...', C: '-.-.', D: '-..', E: '.', F: '..-.', G: '--.', H: '....', I: '..', J: '.---', K: '-.-', L: '.-..', M: '--',
   N: '-.', O: '---', P: '.--.', Q: '--.-', R: '.-.', S: '...', T: '-', U: '..-', V: '...-', W: '.--', X: '-..-', Y: '-.--', Z: '--..',
@@ -21,213 +20,167 @@ const MORSE = {
 const DECODE = Object.fromEntries(Object.entries(MORSE).map(([c, m]) => [m, c]));
 DECODE['...-.-'] = '<SK>'; DECODE['-.--.'] = '<KN>'; DECODE['.-...'] = '<AS>'; DECODE['........'] = '<HH>';
 
-const FS = 12000, HOP = 24;              // envelope every 2 ms
-const NFFT = 4096;
+const CODE = Object.fromEntries(Object.entries(DECODE).map(([m, c]) => [c, m]));
+
+const FS = 12000, HOP = 60, WIN = 300, STEP_S = HOP / FS;      // 5 ms steps, 25 ms Hann window (60 Hz)
+const F0 = 300, DF = 25, NCH = 25;                             // channels 300 ... 900 Hz
+const HIST = 1024;                                             // steps kept (5.1 s), a power of two
+const AHEAD = 120;                                             // the level is taken from 0.6 s before to 0.6 s after a step (fading)
+const LATE = 240;                                              // text is final 1.2 s after that
+const DROP = 1.6, SURE = 2.8;                                    // evidence per dot length: below it no text / uncertain
+const SPEEDS = []; for (let w = 10; w < 46; w *= 1.09) SPEEDS.push(w);
+
+// tree of the characters: node 0 is the root; per node parent, dash or dot, character, log probability
+const NODES = [{ code: '', p: -1 }];
+{ const at = { '': 0 };
+  for (const code of Object.keys(DECODE).sort((a, b) => a.length - b.length)) for (let k = 1; k <= code.length; k++) {
+    const c = code.slice(0, k); if (!(c in at)) { at[c] = NODES.length; NODES.push({ code: c, p: at[c.slice(0, -1)], dash: c.endsWith('-') }); }
+  }
+  // rough share of the characters in contacts (letters, then digits and signs)
+  const share = { E: 9, T: 8, A: 5, N: 6, I: 5, O: 4, S: 5, R: 5, D: 5, C: 4, Q: 3, K: 4, U: 3, M: 3, L: 3, H: 3, G: 2.5, F: 2.5, W: 2.5, B: 2, P: 2, Y: 2, V: 2, X: 1.5, Z: 1.5, J: 1.5 };
+  let sum = 0; for (const n of NODES) if (DECODE[n.code]) { n.ch = DECODE[n.code]; n.w = share[n.ch] || (/\d/.test(n.ch) ? 1.5 : n.ch.length > 1 ? 0.15 : 0.5); sum += n.w; }
+  for (const n of NODES) n.lp = n.ch ? Math.log(n.w / sum) : -Infinity;
+}
+const NN = NODES.length;
+
+// ln I0(x)
+const lnI0 = x => x < 3.75 ? Math.log(1 + (y => y * (3.5156229 + y * (3.0899424 + y * (1.2067492 + y * (0.2659732 + y * (0.0360768 + y * 0.0045813))))))((x / 3.75) ** 2))
+  : x - 0.5 * Math.log(2 * Math.PI * x) + Math.log(1 + 0.125 / x + 0.0703 / (x * x));
+
+// the search at one speed
+class Track {
+  constructor(wpm) {
+    this.wpm = wpm; const u = this.u = 1.2 / wpm / STEP_S;
+    const table = (mu, s, lo, hi, share) => {
+      const a = Math.max(2, Math.round(lo * u)), b = Math.max(a, Math.round(hi * u)), t = { a, lp: [] };
+      for (let d = a; d <= b; d++) t.lp.push(Math.log(share) - 0.5 * (Math.log(d / (mu * u)) / s) ** 2 - Math.log(d * s * 2.507));
+      return t;
+    };
+    this.dot = table(1, 0.2, 0.55, 1.7, 0.5); this.dash = table(3, 0.17, 1.9, 4.6, 0.5);
+    this.gap = table(1, 0.24, 0.45, 1.8, 0.75); this.chr = table(3, 0.24, 1.8, 5, 0.2);
+    this.word = Math.round(5 * u); this.lpWord = Math.log(0.05) - Math.log(4 * u);
+    this.end = Array.from({ length: NN }, () => new Float64Array(HIST).fill(-Infinity));     // a mark ended here
+    this.start = Array.from({ length: NN }, () => new Float64Array(HIST).fill(-Infinity));   // a mark may start here
+    this.endP = Array.from({ length: NN }, () => new Array(HIST).fill(null));                // text before the open character
+    this.startP = Array.from({ length: NN }, () => new Array(HIST).fill(null));
+    this.done = new Float64Array(HIST).fill(-Infinity); this.doneP = new Array(HIST).fill(null);
+    this.top = new Float64Array(HIST).fill(-Infinity); this.topN = new Int16Array(HIST);
+    this.off = 0; this.long = Math.round(5.5 * u); this.car = -Infinity; this.carP = null; this.idle = 0; this.idleP = null; this.best = 0; this.bestP = null; this.bestN = 0; this.score = 0;
+  }
+  step(t, C) {
+    const M = HIST - 1, i = t & M, c = C[i];
+    // marks that end now
+    let bd = -Infinity, bn = 0;
+    for (let n = 1; n < NN; n++) {
+      const nd = NODES[n], tb = nd.dash ? this.dash : this.dot, S = this.start[nd.p], lp = tb.lp; let b = -Infinity, bi = 0;
+      for (let k = 0, d = tb.a; k < lp.length && d <= t; k++, d++) { const j = (t - d) & M, v = S[j] + lp[k] - C[j]; if (v > b) { b = v; bi = j; } }
+      b += c; this.end[n][i] = b; this.endP[n][i] = b > -Infinity ? this.startP[nd.p][bi] : null;
+      if (b + nd.lp > bd) { bd = b + nd.lp; bn = n; }
+    }
+    this.done[i] = bd; this.doneP[i] = bd > -Infinity ? { prev: this.endP[bn][i], ch: NODES[bn].ch, t, s: bd + this.off } : null;
+    // silence after a word
+    if (t >= this.word) { const j = (t - this.word) & M, v = this.done[j] + this.lpWord; if (v > this.idle) { this.idle = v; this.idleP = { prev: this.doneP[j], ch: ' ', t: t - this.word, s: v + this.off }; } }
+    // a steady carrier or a tuning station: key down longer than any dash, without text
+    this.car += c - (t ? C[(t - 1) & M] : 0);
+    if (t >= this.long) { const j = (t - this.long) & M, v = this.start[0][j] + c - C[j] - 4; if (v > this.car) { this.car = v; this.carP = this.startP[0][j]; } }
+    if (this.car - 4 > this.idle) { this.idle = this.car - 4; this.idleP = this.carP; }
+    // where a mark may start: inside a character, a new character, a new word
+    let top = -Infinity, tn = 0;
+    const gaps = (tb, S, P) => { let b = -Infinity, bi = 0; for (let k = 0, d = tb.a; k < tb.lp.length && d <= t; k++, d++) { const j = (t - d) & M, v = S[j] + tb.lp[k]; if (v > b) { b = v; bi = j; } } return [b, b > -Infinity ? P[bi] : null]; };
+    for (let n = 1; n < NN; n++) {
+      const [b, p] = gaps(this.gap, this.end[n], this.endP[n]); this.start[n][i] = b; this.startP[n][i] = p; if (b > top) { top = b; tn = n; }
+    }
+    const [b, p] = gaps(this.chr, this.done, this.doneP), w = this.idle - 3;                // a start out of silence
+    if (b > w) { this.start[0][i] = b; this.startP[0][i] = p; } else { this.start[0][i] = w; this.startP[0][i] = this.idleP; }
+    if (this.start[0][i] > top) { top = this.start[0][i]; tn = 0; }
+    this.top[i] = top - c; this.topN[i] = tn;
+    // the best path now: silent, between marks, a character just complete, or within a mark
+    let q = this.idle, qp = this.idleP; if (this.car > q) { q = this.car; qp = this.carP; } if (top > q) { q = top; qp = this.startP[tn][i]; }
+    for (let d = 0, e = Math.min(t, Math.round(1.8 * this.u)); d <= e; d++) { const j = (t - d) & M; if (this.done[j] > q) { q = this.done[j]; qp = this.doneP[j]; } }
+    for (let d = 1, e = Math.min(t, Math.round(4 * this.u)); d <= e; d++) { const j = (t - d) & M, v = this.top[j] + c - 2; if (v > q) { q = v; qp = this.startP[this.topN[j]][j]; } }
+    this.score = this.score * 0.99917 + (q - this.best); this.best = q; this.bestP = qp;     // forgets within 6 s
+  }
+  shift(x) { this.off += x;                                                                                 // keep the numbers small
+    for (const a of [...this.end, ...this.start, this.done]) for (let k = 0; k < HIST; k++) a[k] -= x;
+    for (let k = 0; k < HIST; k++) this.top[k] -= x;
+    this.idle -= x; this.car -= x; this.best -= x;
+  }
+}
 
 class CwDecoder {
   constructor(onText, opt = {}) {
-    this.onText = onText;
-    this.pitch = opt.pitch || 600;        // Hz, followed
-    this.toneOpen = opt.toneOpen || 5;    // squelch: tone-to-noise ratio of the spectrum to open, and to stay open
-    this.toneHold = opt.toneHold || 2.5;
-    this.open = false; this.below = 0; this.closedFor = 0; this.tone = 0;
-    this.peak = 1e-9;
-    this.ph = 0; this.accN = 0; this.ar = 0; this.ai = 0; this.hr = []; this.hi = []; this.lvlN = 0; this.pend = 0;
-    this.fbuf = new Float32Array(NFFT); this.fn = 0; this.sinceFft = 0;
-    this.env = [];                        // recent envelope values (for the noise floor)
-    this.sig = 1e-9; this.noise = 1e-9;
-    this.key = false; this.run = 0;       // current state and its length in envelope steps
-    this.wpm0 = opt.wpm || 20;
-    this.dot = 600 / this.wpm0;           // dot length in envelope steps (2 ms)
-    this.t = 0;                           // envelope steps so far; evT: the time of the event being judged
-    this.fit = 0.5; this.bad = 0.5;       // timing misfit and share of unknown characters (lower: better)
-    this.delta = 0;                       // marks measure this much longer, spaces shorter (steps)
-    this.marks = [];                      // recent mark lengths
-    this.code = ''; this.charDone = true; this.wordDone = true; this.unc = false;
-    this.win = new Float32Array(NFFT);
-    for (let i = 0; i < NFFT; i++) this.win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 0.5) / NFFT);
+    this.onText = onText; this.width = opt.width || 500; this.centre = opt.pitch || 600;
+    this.buf = new Float32Array(WIN); this.n = 0; this.t = 0; this.C = new Float64Array(HIST); this.lastC = 0;
+    this.win = Float64Array.from({ length: WIN }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 0.5) / WIN));
+    this.tab = Array.from({ length: NCH }, (_, k) => this.table(F0 + k * DF));
+    this.p = new Float64Array(NCH); this.z = Array.from({ length: NCH }, () => new Float32Array(600));   // 3 s of power over noise
+    this.raw = new Float32Array(600); this.noise = 0; this.near = 5; this.S = 6; this.keyed = 0; this.marks = 0;
+    this.setPitch(this.centre); this.tracks = SPEEDS.map(w => new Track(w)); this.cur = SPEEDS.findIndex(w => w > 20); this.lastT = -1; this.lastCh = ' '; this.held = 0; this.past = []; this.fresh = [];
   }
-  info() {
-    return { wpm: Math.round(1200 / (this.dot * HOP / FS * 1000)), snrDb: Math.round(20 * Math.log10(this.sig / this.noise)), open: this.open,
-             pitch: Math.round(this.pitch), uncertain: this.unc };
+  table(f) { const c = new Float64Array(WIN), s = new Float64Array(WIN); for (let i = 0; i < WIN; i++) { const w = 2 * Math.PI * f * i / FS; c[i] = Math.cos(w) * this.win[i]; s[i] = Math.sin(w) * this.win[i]; } return { c, s }; }
+  setPitch(f) { this.pitch = f; this.pt = this.table(f); }
+  power(tb) { let a = 0, b = 0; const x = this.buf, o = this.n % WIN; for (let i = 0; i < WIN; i++) { const v = x[(o + i) % WIN]; a += v * tb.c[i]; b += v * tb.s[i]; } return a * a + b * b; }
+  push(x) { for (let i = 0; i < x.length; i++) { this.buf[this.n++ % WIN] = x[i]; if (this.n % HOP === 0 && this.n >= WIN) this.step(); } }
+  step() {
+    const t = this.t++, lo = 600 - this.width / 2 + 25, hi = 600 + this.width / 2 - 25, side = [];
+    for (let k = 0; k < NCH; k++) { this.p[k] = this.power(this.tab[k]); const f = F0 + k * DF; if (f >= lo && f <= hi && Math.abs(f - this.pitch) > 55) side.push(this.p[k]); }
+    side.sort((a, b) => a - b);
+    // (a strong station starts: the AGC drops the noise at once, the average has to follow)
+    const now = (side[side.length >> 1] || 1e-12) / Math.LN2 + 1e-12;                        // median of exponential powers: mean x ln 2
+    this.noise = this.noise ? this.noise + (now > this.noise ? 0.06 : now > 0.3 * this.noise ? 0.1 : 0.5) * (now - this.noise) : now;
+    const N = Math.max(this.noise, 0.7 * now), pw = this.power(this.pt), z = pw / N;
+    for (let k = 0; k < NCH; k++) this.z[k][t % 600] = this.p[k] / N;
+    this.raw[t % 600] = z;
+    if (t % 40 === 39) this.follow(t);
+    if (t < AHEAD) return;
+    if (t % 20 === 0) { const a = []; for (let k = Math.max(0, t - 2 * AHEAD); k <= t; k += 2) a.push(this.raw[k % 600]); a.sort((p, q) => p - q); this.near = 0.8 * a[Math.floor(a.length * 0.85)]; }
+    this.decide(t - AHEAD, this.raw[(t - AHEAD) % 600]);
   }
-  push(x) {                               // Float32Array of 12 kS/s audio
-    const w = 2 * Math.PI * this.pitch / FS;
-    for (let i = 0; i < x.length; i++) {
-      const v = x[i];
-      this.ar += v * Math.cos(this.ph); this.ai -= v * Math.sin(this.ph);
-      this.ph += w; if (this.ph > 2 * Math.PI) this.ph -= 2 * Math.PI;
-      this.fbuf[this.fn++ % NFFT] = v;
-      if (++this.accN === HOP) {
-        this.hr.push(this.ar); this.hi.push(this.ai);
-        if (this.hr.length > 64) { this.hr.shift(); this.hi.shift(); }
-        this.ar = this.ai = 0; this.accN = 0;
-        // matched to the keying: the mixed-down audio averaged over about half a dot (>= 4 ms)
-        const L = Math.min(this.hr.length, Math.max(2, Math.round(this.dot / 2)));
-        let sr = 0, si = 0;
-        for (let k = this.hr.length - L; k < this.hr.length; k++) { sr += this.hr[k]; si += this.hi[k]; }
-        this.step(Math.hypot(sr, si) / (L * HOP));
-      }
+  decide(t, z) {
+    // steps overlap: about 3.3 of them carry one independent value
+    const S = Math.max(5, 0.1 * this.S, this.near), l = Math.max(-3, Math.min(3, 0.3 * (lnI0(2 * Math.sqrt(z * S)) - S)));
+    this.lastC += l; this.C[t & (HIST - 1)] = this.lastC;
+    for (const k of this.tracks) k.step(t, this.C);
+    if (t % 10 === 9) this.output(t);
+    if (t % 20000 === 19999) { const x = Math.min(...this.tracks.map(k => k.idle)); this.tracks.forEach(k => k.shift(x)); }
+  }
+  follow(t) {                                                                                // every 0.2 s: level, pitch
+    const n = Math.min(600, t + 1), stat = a => { const s = Array.from(a.subarray(0, n)).sort((p, q) => p - q); return { hi: s[Math.floor(n * 0.88)], lo: s[Math.floor(n * 0.2)] }; };
+    const me = stat(this.raw); this.S = Math.max(6, me.hi * 0.8); this.keyed = me.hi / Math.max(1, me.lo);
+    if (n < 100) return;
+    let best = -1, bv = 0; const val = this.z.map((a, k) => {
+      const f = F0 + k * DF; if (Math.abs(f - 600) > this.width / 2) return 0;
+      const s = stat(a); return s.hi < 7 || s.hi / Math.max(1, s.lo) < 3 ? 0 : Math.sqrt(s.hi) * Math.exp(-(((f - this.centre) / 160) ** 2));
+    });
+    val.forEach((v, k) => { if (v > bv) { bv = v; best = k; } });
+    if (best < 0) return;
+    const cur = val[Math.max(0, Math.min(NCH - 1, Math.round((this.pitch - F0) / DF)))], f = F0 + best * DF;
+    const a = val[best - 1] || 0, b = val[best], c = val[best + 1] || 0, fine = f + DF * Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / (a - 2 * b + c || 1)));
+    if (Math.abs(f - this.pitch) <= DF * 1.5) { this.held = 0; if (Math.abs(fine - this.pitch) > 2) this.setPitch(this.pitch + 0.3 * (fine - this.pitch)); }
+    else if (bv > 1.4 * cur && ++this.held >= 3) { this.held = 0; this.setPitch(fine); }     // another station, for 0.6 s
+  }
+  output(t) {
+    let b = this.cur; this.tracks.forEach((k, i) => { if (k.score > this.tracks[b].score + (b === this.cur ? 4 : 0)) b = i; }); this.cur = b;
+    const out = []; for (let p = this.tracks[b].bestP; p && p.t > this.lastT; p = p.prev) out.push(p);
+    out.reverse(); this.pending = [];
+    // evidence of a character: what it adds to the path per dot length of its marks and gaps
+    // (real stations 4 ... 5, noise and mixed signals 0.5 ... 2); judged over four characters before and two after
+    const u = this.tracks[b].u, len = c => [...(CODE[c] || '')].reduce((s, e) => s + (e === '-' ? 4 : 2), 0) || 1;
+    const real = out.filter(p => p.ch !== ' ').map(p => ({ p, g: (p.s - (p.prev ? p.prev.s : 0)) / Math.sqrt(u), n: len(p.ch) }));
+    const trust = p => { const k = real.findIndex(x => x.p === p), a = [...this.past.slice(-Math.max(0, 4 - k)), ...real.slice(Math.max(0, k - 4), k + 3)]; return a.reduce((s, x) => s + x.g, 0) / a.reduce((s, x) => s + x.n, 0); };
+    for (const p of out) {
+      const g = p.ch === ' ' ? 9 : trust(p);
+      if (p.t > t - LATE) { if (g >= DROP) this.pending.push(p.ch); continue; }
+      this.lastT = p.t; if (p.ch !== ' ') this.fresh.push(real.find(x => x.p === p)); if (g < DROP) continue; if (p.ch === ' ' && this.lastCh === ' ') continue;
+      this.lastCh = p.ch; if (p.ch !== ' ') this.marks++;
+      this.onText(p.ch, { ...this.info(), uncertain: g < SURE });
     }
-    this.sinceFft += x.length;
-    if (this.sinceFft >= NFFT / 2 && this.fn >= NFFT) { this.sinceFft = 0; this.trackPitch(); }
+    this.past = [...this.past, ...this.fresh].slice(-4); this.fresh = [];
   }
-  // every 171 ms (4096-point spectrum, 341 ms): pitch, and the squelch from a narrow tone in 300 ... 900 Hz:
-  // power within +-17 Hz of the strongest bin against the median bin. Noise alone gives about 2, a keyed
-  // carrier 10 dB below the noise in 500 Hz still about 8. Open at toneOpen in two analyses in a row, closed
-  // after 0.5 s below toneHold (a word gap may close it: reopening replays the last second); 3 s closed: the
-  // timing starts afresh.
-  trackPitch() {
-    const re = new Float64Array(NFFT), im = new Float64Array(NFFT), o = this.fn % NFFT;
-    for (let i = 0; i < NFFT; i++) re[i] = this.fbuf[(o + i) % NFFT] * this.win[i];
-    FT8.fft(re, im);
-    const df = FS / NFFT, k0 = Math.round(300 / df), k1 = Math.round(900 / df), P = new Float64Array(k1 + 8);
-    let best = k0;
-    for (let k = k0 - 7; k <= k1 + 7; k++) P[k] = re[k] * re[k] + im[k] * im[k];
-    for (let k = k0; k <= k1; k++) if (P[k] > P[best]) best = k;
-    const med = Array.from(P.subarray(k0, k1 + 1)).sort((a, b) => a - b)[(k1 - k0) >> 1] + 1e-30;
-    let sum = 0; for (let k = best - 6; k <= best + 6; k++) sum += P[k];
-    const tone = sum / (13 * med / Math.LN2);           // the median of exponential powers is mean x ln 2
-    this.tone = tone;
-    const a = P[best - 1], b = P[best], c = P[best + 1], f = (best + 0.5 * (a - c) / (a - 2 * b + c || 1)) * df;
-    const was = this.open;
-    if (!this.open) {
-      this.pre = tone >= this.toneOpen ? (this.pre || 0) + 1 : 0;
-      if (this.pre >= 2) { this.open = true; this.below = 0; this.pitch = f; }
-    } else {
-      this.below = tone < this.toneHold ? this.below + 1 : 0;
-      if (this.below >= 3) this.open = false;
-      else if (tone >= this.toneHold && Math.abs(f - this.pitch) <= 40) this.pitch += 0.3 * (f - this.pitch);
-    }
-    if (this.open && !was) this.replay();
-    if (!this.open) {
-      this.closedFor += NFFT / 2;
-      if (this.closedFor >= 3 * FS && this.marks.length) this.restart();
-    } else this.closedFor = 0;
-  }
-  // a new station: speed and statistics from the start values
-  restart() {
-    this.dot = 600 / this.wpm0; this.delta = 0; this.marks = []; this.fit = 0.5; this.bad = 0.5; this.nfit = this.nbad = 0;
-  }
-  // just opened: the last 0.55 s again (the squelch opens at most ~0.5 s after the start), with levels from
-  // that stretch (after a pause the AGC has the noise as loud as the signal will be)
-  replay() {
-    this.key = false; this.run = 0; this.pend = 0; this.code = ''; this.charDone = this.wordDone = true;
-    const old = this.env.slice(-275), srt = old.slice().sort((a, b) => a - b);   // 0.55 s, levels from it
-    this.noise = Math.max(1e-9, srt[Math.floor(srt.length * 0.15)]);
-    this.sig = Math.max(this.noise, srt[Math.floor(srt.length * 0.92)]);
-    this.peak = this.sig;
-    old.forEach((v, i) => { this.evT = this.t - old.length + 1 + i; this.detect(v); });
-  }
-  step(m) {
-    // levels from the last 3 s: noise = 15th, signal = 92nd percentile (key down is 30 - 60 % of the time);
-    // for the threshold also a peak that follows a new signal at once and decays in about 1.5 s
-    this.env.push(m);
-    if (this.env.length > 1500) this.env.shift();
-    this.peak = Math.max(m, this.peak * 0.9985);
-    if (++this.lvlN >= 25 && this.env.length >= 250) {
-      this.lvlN = 0;
-      const s = this.env.slice().sort((a, b) => a - b);
-      this.noise = Math.max(1e-9, s[Math.floor(s.length * 0.15)]);
-      this.sig = Math.max(this.noise, s[Math.floor(s.length * 0.92)]);
-    }
-    this.evT = this.t; this.detect(m);
-    this.t++;
-  }
-  detect(m) {
-    const top = Math.max(this.sig, 0.6 * this.peak), mid = Math.sqrt(top * this.noise);
-    const want = this.open && (this.key ? m > mid / 1.2 : m > mid * 1.2);
-    // a change counts once it has held (key down 0.35, key up 0.2 dot, 2 steps at least): noise spikes in
-    // the gaps and short dropouts in the marks are merged
-    if (want !== this.key) {
-      if (++this.pend >= Math.max(2, Math.round(this.dot * (want ? 0.35 : 0.2)))) {
-        const held = this.pend;
-        if (this.key) this.mark(this.run); else this.space(this.run);
-        this.key = want; this.run = held; this.pend = 0;
-      }
-    } else { this.run += 1 + this.pend; this.pend = 0; }
-    this.idle();
-  }
-  mark(n) {
-    // into the statistics unless far longer than the recent marks (a tune-up carrier)
-    const med = this.marks.length >= 6 ? this.marks.slice().sort((a, b) => a - b)[this.marks.length >> 1] : 1e9;
-    if (n < 5 * med) { this.marks.push(n); if (this.marks.length > 24) this.marks.shift(); }
-    this.updateDot();
-    const r = (n - this.delta) / this.dot;
-    this.code += r < 2 ? '.' : '-';
-    this.nfit = (this.nfit || 0) + 1;      // a plain mean over the first ten marks, then a slow average
-    this.fit += Math.max(0.1, 1 / this.nfit) * (Math.min(Math.abs(r - 1), Math.abs(r - 3) / 3) - this.fit);
-    if (this.fit > 0.45 && this.marks.length >= 12) this.restart();   // lost the speed: start again
-    if (r > 1.6 && r < 2.4) this.unc = true;
-    this.charDone = this.wordDone = false;
-  }
-  space(n) {}                               // gaps are judged while they run (idle)
-  idle() {
-    if (this.key) return;
-    const r = (this.run + this.delta) / this.dot;   // a space is measured short by what the marks gain
-    if (!this.charDone && r >= 2) { this.emitChar(); this.charDone = true; }
-    if (!this.wordDone && r >= 5) { this.emit(' '); this.wordDone = true; }
-  }
-  // dot length and the lengthening of marks by the averaging (delta): marks measure u + delta (dots) and
-  // 3u + delta (dashes), so u = (dash - dot) / 2. The recent marks are split at the largest ratio step.
-  updateDot() {
-    const s = this.marks.slice().sort((a, b) => a - b);
-    if (s.length < 4) return;
-    // the split whose two means come closest to dash = 3 dots (ratio 1.8 ... 5, after removing delta)
-    const pre = [0]; for (const v of s) pre.push(pre[pre.length - 1] + v);
-    let ms = 0, ml = 0, best = 1e9;
-    for (let i = 1; i < s.length; i++) {
-      if (s[i] / s[i - 1] < 1.3) continue;            // splits only where the lengths step up
-      const a = pre[i] / i, b = (pre[s.length] - pre[i]) / (s.length - i), r = (b - this.delta) / Math.max(1, a - this.delta);
-      if (r < 1.8 || r > 5) continue;
-      const e = Math.abs(Math.log(r / 3));
-      if (e < best) { best = e; ms = a; ml = b; }
-    }
-    if (best === 1e9) return;                          // one kind only: keep the estimate
-    const u = (ml - ms) / 2;
-    if (!(u > 3)) return;
-    this.dot += 0.3 * (u - this.dot);
-    this.delta += 0.3 * (Math.max(0, ms - u) - this.delta);
-    this.dot = Math.max(6, Math.min(60, this.dot));    // 10 ... 100 wpm in 2 ms steps
-  }
-  emitChar() {
-    const c = DECODE[this.code];
-    this.nbad = (this.nbad || 0) + 1;
-    this.bad += Math.max(0.1, 1 / this.nbad) * ((c ? 0 : 1) - this.bad);
-    this.emit(c || '_', !c || this.unc);
-    this.code = ''; this.unc = false;
-  }
-  emit(t, uncertain = false) { const i = this.info(); i.uncertain = uncertain; i.t = this.evT; this.onText(t, i); }
-  score() { return this.fit + this.bad; }
+  tail() { return (this.pending || []).join(''); }
+  info() { return { wpm: Math.round(SPEEDS[this.cur]), snrDb: Math.round(10 * Math.log10(this.S)), open: this.S > 8 && this.keyed > 4, pitch: Math.round(this.pitch), uncertain: false, tail: this.tail() }; }
 }
 
-// Three decoders that start at 12, 20 and 30 wpm: a wrong start can lock one (too slow a start merges the
-// gaps of fast CW, too fast a start lets noise chop slow CW); the text comes from the one whose marks fit
-// the 1 : 3 timing best and that finds the fewest unknown characters, by time stamp (no repeats), 1.2 s
-// late so that a new station's first characters come from the decoder that suits it.
-class CwMulti {
-  constructor(onText, opt = {}) {
-    this.onText = onText; this.best = 1; this.lastT = -1;
-    this.delay = opt.delay || 600;          // output 1.2 s late: time to pick the decoder of a new station
-    this.q = [[], [], []];
-    this.d = [12, 20, 30].map((wpm, k) => new CwDecoder((t, i) => this.q[k].push([t, i]), Object.assign({}, opt, { wpm })));
-  }
-  push(x) {
-    for (const d of this.d) d.push(x);
-    const sc = this.d.map(x => x.score()), lo = Math.min(...sc);
-    if (sc[this.best] - lo > 0.05) this.best = sc.indexOf(lo);
-    const now = this.d[0].t;
-    for (let k = 0; k < 3; k++) {
-      const q = this.q[k];
-      while (q.length && q[0][1].t <= now - this.delay) {
-        const [t, info] = q.shift();
-        if (k === this.best && info.t > this.lastT) { this.lastT = info.t; this.onText(t, info); }
-      }
-    }
-  }
-  info() { return this.d[this.best].info(); }
-}
-
-const CW = { CwDecoder, CwMulti, MORSE, DECODE, FS };
+const CW = { CwDecoder, MORSE, DECODE, FS };
 if (typeof module !== 'undefined' && module.exports) module.exports = CW; else root.CW = CW;
 })(typeof self !== 'undefined' ? self : this);
