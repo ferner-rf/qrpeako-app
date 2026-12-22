@@ -1,7 +1,7 @@
 // Simulated board: the same frames as the real one (docs/usb-protocol.md), nine bands, telemetry of STATUS version 6 and
 // stations that answer in FT8 / FT4, so that a whole contact can be tried without a radio. Nothing is transmitted.
-import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT } from './proto.js?v=a30e3a2';
-/* global FT8, FT4, CW */
+import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT } from './proto.js?v=103a31a';
+/* global FT8, FT4, CW, WSPR */
 function loPlan(wanted, cur, forceRef = 0) {   // firmware/src/clocks/lo_plan.c rule, 25 MHz crystal
   const X = 25e6, lo = 3000, hi = 38000, centre = (lo + hi) / 2;
   const evalS = s => { const f = X * s.fb / (s.r * s.p1 * s.p2 * 2 * s.n); return { ...s, f, off: wanted - f, vco: X * s.fb / s.r }; };
@@ -81,6 +81,12 @@ export function startDemo(push) {
 
   // receive audio: noise, five stations per slot and the answer of the station we work
   function slotAudio(slot, len) {
+    if (st.digi === 'WSPR') {
+      const buf = new Float32Array(len);
+      [['DL1ABC', 'JO62', 23, 1452, -12], ['G4XYZ', 'IO91', 37, 1471, -17], ['K1ABC', 'FN42', 37, 1534, -21], ['VK2XYZ', 'QF56', 30, 1561, -23]].forEach(([c, g, p, f, snr]) => {
+        const w = WSPR.synth(WSPR.encode(c, g, p).symbols, f, Math.sqrt(2 * 1e-4 / 3 * 2500 / 6000 * 10 ** (snr / 10))); for (let i = 0; i < w.length && 12000 + i < len; i++) buf[12000 + i] += w[i]; });
+      return buf;
+    }
     const lib = st.digi === 'FT4' ? FT4 : FT8, S = len / 12000, k = Math.floor(slot / S), buf = new Float32Array(len), msgs = [];
     for (let j = 0; j < 6; j++) {
       const [a, g] = CALLS[(k + 3 * j) % 10], b = CALLS[(k + 3 * j + 4) % 10][0];
@@ -96,7 +102,7 @@ export function startDemo(push) {
     return buf;
   }
   function audioFrames() {
-    const A = st.audio, due = Math.floor((performance.now() - A.t0) * 12), S = st.digi === 'FT4' ? 7.5 : 15;
+    const A = st.audio, due = Math.floor((performance.now() - A.t0) * 12), S = st.digi === 'FT4' ? 7.5 : st.digi === 'WSPR' ? 120 : 15;
     while (due - A.idx >= 96) {
       const n = Math.min(192, due - A.idx), pl = new Uint8Array(8 + 2 * n), v = new DataView(pl.buffer);
       v.setUint32(0, A.idx, true); v.setUint16(4, n, true);
@@ -143,6 +149,7 @@ export function startDemo(push) {
       if (!r) { st.tx = 1; st.src = k === 'ptt on' ? 1 : 2; st.reason = 0; st.txT0 = st.ka = performance.now(); if (st.src === 2) st.ka += 1e9; setTimeout(() => { if (st.tx === 1) st.tx = 2; }, 47); }
       text(`ptt on: ${r || 'ok'}\n`);
     } else if (k === 'ptt off' || k === 'tx off') { if (k === 'tx off') { clearTimeout(st.cwt); st.cwtx = 0; } if (k === 'tx off' || st.src === 1) end(1); }
+    else if (a[0] === 'wspr') { text('wspr load: ok\n'); }
     else if (a[0] === 'stream' || a[0] === 'xtal') return;
     else text(line === 'help' ? 'Demo: tune, mode, filter, caps, station, ptt on|off\n' : `(demo) ${line}: not simulated\n`);
   }

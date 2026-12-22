@@ -1,6 +1,6 @@
 // CW mode: the decoded text, the station we work, and text to the board's keyer ('cw send <wpm> <text>': the board keys
 // itself, appends while it sends, ends 0.6 s after the text). The next message of a contact is on the main button.
-import { radio } from './radio.js?v=a30e3a2';
+import { radio } from './radio.js?v=103a31a';
 /* global CW */
 export const FILTERS = { 500: 500, 250: 250 };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -21,7 +21,10 @@ export class Morse {
     if (!this.dec) this.dec = new CW.CwDecoder((c, i) => this.char(c, i.uncertain), { width: FILTERS[this.filter] });
     this.dec.push(Float32Array.from(s, v => v / 32768));
     const i = this.dec.info(), off = i.pitch - 600;
-    if (this.zero && this.dec.marks >= 4 && i.open) { const late = Date.now() > this.zero; this.zero = 0; if (!late && Math.abs(off) >= 10) { this.shift(off); return; } }
+    if (this.zero && Date.now() > this.zero) this.zero = 0;
+    if (this.zero && this.dec.marks >= 4 && i.open) {                              // the pitch may still be settling: look again up to the 12th character
+      if (Math.abs(off) >= 10) { this.zero = 0; this.shift(off); return; } if (this.dec.marks >= 12) this.zero = 0;
+    }
     if (Date.now() - (this.shown || 0) > 200) { this.shown = Date.now(); if (Date.now() - this.heard > 6000) this.flush(); this.live(); }
   }
   shift(off) { const d = this.dec; this.cb.onPitch(off); this.dec = d; d.setPitch(600); const e = this.lines; if (e[e.length - 1] === null) e.pop(); this.live(); }   // the same station, now on 600 Hz

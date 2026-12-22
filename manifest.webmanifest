@@ -1,7 +1,7 @@
 {
   "name": "QRPeako",
   "short_name": "QRPeako",
-  "description": "Spectrum, waterfall, tuning, RX audio, PTT, FT8 / FT4, WSPR and CW for the QRPeako transceiver over WebUSB",
+  "description": "Voice, CW, FT8, FT4 and WSPR with the QRPeako transceiver over WebUSB",
   "id": "./",
   "start_url": "./",
   "scope": "./",

@@ -3,9 +3,10 @@
 // into VERSION, so every publish installs a new worker. The new worker waits until the page asks it to
 // take over (the "Update" button), never in the middle of a transmission. Other origins (wspr.live)
 // are not touched.
-const VERSION = 'a30e3a2';
+const VERSION = '103a31a';
 const CACHE = 'qrpeako-' + VERSION;
 const FILES = ['./', 'index.html', 'impressum.html', 'ft8.js', 'ft4.js', 'ft8worker.js', 'wspr.js', 'wsprworker.js', 'cw.js',
+  ...['app.css', ...['main', 'radio', 'proto', 'demo', 'digi', 'qso', 'audio', 'worklets', 'waterfall', 'geo', 'log', 'morse', 'beacon'].map(m => m + '.js')].map(f => 'app/' + f), 'classic/index.html', 'next/index.html',
   'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 
 self.addEventListener('install', e => {
@@ -26,9 +27,9 @@ self.addEventListener('message', e => { if (e.data === 'skipWaiting') self.skipW
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
-  if (new URL(req.url).pathname.includes('/next/')) return;      // the next app always comes from the network (not installable yet)
-  // page loads map onto index.html (any ?query), except the legal page, which is its own document
-  const key = req.mode === 'navigate' && !new URL(req.url).pathname.endsWith('/impressum.html') ? 'index.html' : req;
+  // page loads map onto one of the four documents (any ?query)
+  const path = new URL(req.url).pathname, page = path.endsWith('/impressum.html') ? 'impressum.html' : (path.match(/\/(classic|next)\//) || [, ''])[1];
+  const key = req.mode !== 'navigate' ? req : page === 'impressum.html' ? page : page ? page + '/index.html' : 'index.html';
   e.respondWith(caches.open(CACHE)
     .then(c => c.match(key, { ignoreSearch: true }))
     .then(r => r || fetch(req)));

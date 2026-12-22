@@ -85,7 +85,14 @@ function synth(symbols, f0, amp = 1) {
   return out;
 }
 
-// 50 bits -> { call, grid, dbm } (type 1 only), or null
+// type 2: the number in the place of the locator is a prefix (up to 3 characters) or a suffix (one character or two digits)
+function addOn(call, n) {
+  const ALL = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ ';
+  if (n < 60000) { let p = ''; for (let i = 0; i < 3; i++) { p = ALL[n % 37] + p; n = Math.floor(n / 37); } p = p.trim(); return n || !p || p.includes(' ') ? null : `${p}/${call}`; }
+  n -= 60000; return n < 36 ? `${call}/${ALL[n]}` : n < 126 ? `${call}/${n - 26}` : null;
+}
+// 50 bits -> { call, grid, dbm }, or null. Type 2 (call with prefix or suffix) has grid ''; type 3 (only a hash of the
+// call) gives null.
 function unpack(bits50) {
   let n = 0, m = 0;
   for (let i = 0; i < 28; i++) n = n * 2 + bits50[i];
@@ -98,7 +105,13 @@ function unpack(bits50) {
   if (n > 36) return null;
   c[0] = ALL[n];
   const dbm = m % 128 - 64, m1 = Math.floor(m / 128);
-  if (dbm < 0 || dbm > 60 || m1 > 32220) return null;
+  if (dbm < 0 || dbm > 62 || !/^[A-Z0-9]+$/.test(c.join('').trim())) return null;
+  const r = dbm % 10;                              // power levels end in 0, 3, 7; type 2 adds 1 or 2
+  if (r !== 0 && r !== 3 && r !== 7) {
+    const add = r > 7 ? r - 7 : r > 3 ? r - 3 : r, call = addOn(c.join('').trim(), m1 + 32768 * (add - 1));
+    return call && dbm - add <= 60 ? { call, grid: '', dbm: dbm - add } : null;
+  }
+  if (dbm > 60 || m1 > 32220) return null;
   const l2l4 = m1 % 180, x = 179 - Math.floor(m1 / 180);          // x = 10 L1 + L3
   const l1 = Math.floor(x / 10), l3 = x % 10, l2 = Math.floor(l2l4 / 10), l4 = l2l4 % 10;
   if (l1 > 17 || l2 > 17) return null;
@@ -144,6 +157,32 @@ function toneAt(bb, i0, f) {
     const c2 = c * dc - s * ds; s = s * dc + c * ds; c = c2;
   }
   return xr * xr + xi * xi;
+}
+// complex amplitudes of the 4 tones of every symbol, the phase of tone 0 taken out: the tones are 1 / symbol apart, so a
+// transmission has the same phase in every symbol, whatever its tones
+function symbolAmps(bb, i0, f0, dr) {
+  const a = new Float64Array(NSYM * 8), T = SPS2 / FS2; let ph = 0;
+  for (let s = 0; s < NSYM; s++) {
+    const fd = f0 + dr * (s - NSYM / 2) / NSYM, st = i0 + s * SPS2, c0 = Math.cos(ph), s0 = Math.sin(ph);
+    for (let k = 0; k < 4; k++) {
+      const w = 2 * Math.PI * (fd + k * TONE_HZ) / FS2, dc = Math.cos(w), ds = Math.sin(w); let c = 1, q = 0, xr = 0, xi = 0;
+      for (let n = 0; n < SPS2; n++) { const j = st + n; if (j >= 0 && j < NSMALL) { xr += bb.re[j] * c + bb.im[j] * q; xi += bb.im[j] * c - bb.re[j] * q; } const c2 = c * dc - q * ds; q = q * dc + c * ds; c = c2; }
+      a[8 * s + 2 * k] = xr * c0 + xi * s0; a[8 * s + 2 * k + 1] = xi * c0 - xr * s0;
+    }
+    ph = (ph + 2 * Math.PI * fd * T) % (2 * Math.PI);
+  }
+  return a;
+}
+const lnI0 = x => x < 2 ? x * x / 4 - x ** 4 / 64 + x ** 6 / 576 : x - 0.5 * Math.log(2 * Math.PI * x) + 0.125 / x;
+// soft bits from blocks of L symbols added in phase (all 2^L data patterns; the sync bits are known)
+function softBlock(a, L, amp, noise) {
+  const d = new Float64Array(NSYM), M = 1 << L, v = new Float64Array(M);
+  for (let s = 0; s < NSYM; s += L) {
+    const n = Math.min(L, NSYM - s), m = 1 << n;
+    for (let b = 0; b < m; b++) { let r = 0, q = 0; for (let j = 0; j < n; j++) { const o = 8 * (s + j) + 2 * (SYNC[s + j] + (b >> j & 1) * 2); r += a[o]; q += a[o + 1]; } v[b] = lnI0(2 * amp * Math.hypot(r, q) / noise); }
+    for (let j = 0; j < n; j++) { let p1 = -1e9, p0 = -1e9; for (let b = 0; b < m; b++) if (b >> j & 1) p1 = Math.max(p1, v[b]) + Math.log1p(Math.exp(-Math.abs(p1 - v[b]))); else p0 = Math.max(p0, v[b]) + Math.log1p(Math.exp(-Math.abs(p0 - v[b]))); d[s + j] = p1 - p0; }
+  }
+  return d;
 }
 // powers of the 4 tones of every symbol: tone 0 at f0 (Hz from the centre), start sample i0, drift dr (Hz over the period)
 function symbolPowers(bb, i0, f0, dr) {
@@ -244,7 +283,7 @@ function fano(soft, maxCycles = 20000, delta = 2) {
     }
     // look back
     for (;;) {
-      if (i === 0 || M[i - 1] < T) { T -= delta; tried[i] = tried[i]; break; }
+      if (i === 0 || M[i - 1] < T) { T -= delta; tried[i] = 0; break; }      // lower threshold: the better branch first again
       i--;
       if (tried[i] === 0 && bm[1][i] > -Infinity) { tried[i] = 1; break; }
       // both branches of node i tried: keep backing up
@@ -253,6 +292,26 @@ function fano(soft, maxCycles = 20000, delta = 2) {
   return null;
 }
 
+// strength of a transmission at (i0, f0, dr): the best data pattern of every 3 symbols added in phase, right tones against wrong
+function phased(bb, i0, f0, dr) {
+  const a = symbolAmps(bb, i0, f0, dr), L = 3; let on = 0, off = 0;
+  for (let s = 0; s + L <= NSYM; s += L) for (const w of [0, 1]) {
+    let m = 0; for (let b = 0; b < 8; b++) { let r = 0, q = 0; for (let j = 0; j < L; j++) { const o = 8 * (s + j) + 2 * ((SYNC[s + j] ^ w) + (b >> j & 1) * 2); r += a[o]; q += a[o + 1]; } m = Math.max(m, r * r + q * q); }
+    if (w) off += Math.sqrt(m); else on += Math.sqrt(m);
+  }
+  return on / off;
+}
+function refine(bb, c) {
+  let b = { i0: c.i0, f0: c.f0, dr: c.dr, m: phased(bb, c.i0, c.f0, c.dr) };
+  const at = (i0, f0, dr) => { const m = phased(bb, i0, f0, dr); if (m > b.m) b = { i0, f0, dr, m }; };
+  for (const [ti, tf, td] of [[16, 0.1, 1], [8, 0.05, 0.5]]) {
+    const f = b; for (let k = -5; k <= 5; k++) if (k) at(f.i0, f.f0 + k * tf, f.dr);
+    const t = b; for (let k = -4; k <= 4; k++) if (k) at(t.i0 + k * ti, t.f0, t.dr);
+    const d = b; for (let k = -2; k <= 2; k++) if (k) at(d.i0, d.f0, d.dr + k * td);
+    if (b.m < 1.06) return null;
+  }
+  return b;
+}
 // one candidate -> spot or null
 function decodeCandidate(bb, c, P = {}) {
   let best = { m: -1 };
@@ -292,13 +351,21 @@ function decodeCandidate(bb, c, P = {}) {
     f = fano(deinterleave(d), di || dfo ? (P.cycles2 || 3000) : (P.cycles || 20000), P.delta || 4);   // retries: a smaller budget
     if (f) { best = { ...best, i0: best.i0 + di, f0: best.f0 + dfo }; break; }
   }
+  // weak signals: time, frequency and drift again with symbols added in phase, then soft bits from 1, 3, 2 or 6 symbols
+  if (!f) {
+    const c = refine(bb, best); if (!c) return null; best = { ...best, ...c };
+    const a = symbolAmps(bb, best.i0, best.f0, best.dr); let on = 0; noise = 0; p = new Float64Array(NSYM * 4);
+    for (let i = 0; i < p.length; i++) p[i] = a[2 * i] ** 2 + a[2 * i + 1] ** 2;
+    for (let s = 0; s < NSYM; s++) { noise += p[4 * s + 1 - SYNC[s]] + p[4 * s + 3 - SYNC[s]]; on += p[4 * s + SYNC[s]] + p[4 * s + SYNC[s] + 2]; }
+    noise /= 2 * NSYM; const amp = Math.sqrt(Math.max(0.3 * noise, on / NSYM - 2 * noise));
+    for (const L of [3, 1, 6, 2]) { f = fano(deinterleave(softBlock(a, L, amp, noise)), P.cycles3 || 5000, 4); if (f) break; }
+  }
   if (!f) return null;
   const bits81 = new Uint8Array(81); bits81.set(f.bits);
   const u = unpack(f.bits);
   if (!u) return null;
   // the re-encoded symbols must agree with the strongest tone of most received symbols
-  const sym = encode(u.call, u.grid, u.dbm);
-  if (!sym) return null;
+  const sym = { symbols: Uint8Array.from(interleave(convolve(bits81)), (b, i) => SYNC[i] + 2 * b) };
   let agree = 0;
   for (let s = 0; s < NSYM; s++) { let mk = 0; for (let k = 1; k < 4; k++) if (p[4 * s + k] > p[4 * s + mk]) mk = k; if (mk === sym.symbols[s]) agree++; }
   if (agree < 0.45 * NSYM) return null;

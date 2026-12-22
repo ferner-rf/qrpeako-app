@@ -1,7 +1,7 @@
 // Spectrum and waterfall over one frequency axis. Two sources: the board's band spectrum (92 Hz per bin) and, for the FT8 zoom,
 // the receive audio (3 Hz per bin). Rows keep their own frequency, so tuning only redraws them.
 /* global FT8 */
-const W = 1024, H = 240, WIN = Float32Array.from({ length: 4096 }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 0.5) / 4096));
+const W = 1024, H = 240, hann = n => Float32Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 0.5) / n));
 // brand colours: night blue, glacier blue, ice, white
 const LUT = (() => {
   const stops = [[0, 9, 22, 36], [0.25, 16, 58, 92], [0.5, 30, 143, 208], [0.75, 108, 197, 242], [1, 255, 255, 255]], out = new Uint8Array(1024);
@@ -11,20 +11,22 @@ const LUT = (() => {
 export class Waterfall {
   constructor(spec, wf) {
     spec.width = wf.width = W; spec.height = 160; wf.height = H;
-    Object.assign(this, { sc: spec.getContext('2d'), wc: wf.getContext('2d'), wf, src: { band: this.source(), audio: this.source() }, use: 'band', a: 0, z: 1, buf: new Float32Array(4096), n: 0 });
+    Object.assign(this, { sc: spec.getContext('2d'), wc: wf.getContext('2d'), wf, src: { band: this.source(), audio: this.source() }, use: 'band', a: 0, z: 1 }); this.fine(false);
   }
+  fine(on) { const n = this.N = on ? 16384 : 4096; this.win = hann(n); this.buf = new Float32Array(n); this.hop = on ? n / 2 : 1536; this.clear('audio'); }   // WSPR: 0.7 Hz per bin
   source() { return { rows: [], floor: null, avg: null }; }
   clear(k) { this.src[k] = this.source(); this.n = 0; }
   view(use, a, z) { if (use === this.use && a === this.a && z === this.z) return; Object.assign(this, { use, a, z }); this.redraw(); }
   feedBand(sp) { this.add('band', sp.fLo - sp.db.length / 2 * sp.binHz, sp.binHz, sp.db); }
   feedAudio(s, dial) {
+    const N = this.N, bin = 12000 / N;
     for (let i = 0; i < s.length; i++) {
       this.buf[this.n++] = s[i] / 32768;
-      if (this.n < 4096) continue;
-      const re = new Float64Array(4096), im = new Float64Array(4096); for (let k = 0; k < 4096; k++) re[k] = this.buf[k] * WIN[k];
-      FT8.fft(re, im);
-      this.add('audio', dial, 12000 / 4096, Float32Array.from({ length: 1093 }, (_, k) => 10 * Math.log10(re[k] ** 2 + im[k] ** 2 + 1e-9)));
-      this.buf.copyWithin(0, 1536); this.n = 2560;                      // a row every 128 ms
+      if (this.n < N) continue;
+      const re = new Float64Array(N), im = new Float64Array(N); for (let k = 0; k < N; k++) re[k] = this.buf[k] * this.win[k];
+      FT8.fft(re, im); const k0 = N > 4096 ? Math.floor(1380 / bin) : 0, n = Math.ceil((N > 4096 ? 240 : 3200) / bin);      // WSPR: 1380 ... 1620 Hz, also for the noise floor
+      this.add('audio', dial + k0 * bin, bin, Float32Array.from({ length: n }, (_, k) => 10 * Math.log10(re[k0 + k] ** 2 + im[k0 + k] ** 2 + 1e-9)));
+      this.buf.copyWithin(0, this.hop); this.n = N - this.hop;
     }
   }
   add(k, f0, bin, db) {
