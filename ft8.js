@@ -359,27 +359,31 @@ const CHECKS = (() => {
 // sum-product decoding; llr > 0 means bit 0. Returns { bits (174 hard decisions), iters } or null.
 // Edge 3n + k: variable n and its k-th check (COLS); EDGES[m]: the edges of check m.
 const EDGES = CHECKS.map((row, m) => row.map(n => { for (let k = 0; k < 3; k++) if (COLS[3 * n + k] === m) return 3 * n + k; return -1; }));
+const EDGE_LIST = Int16Array.from(EDGES.flat()), EDGE_AT = EDGES.reduce((a, e) => { a.push(a[a.length - 1] + e.length); return a; }, [0]);
 function ldpcDecodeFast(llr, iters = 40, stall = 99) {
-  const q = new Float64Array(522), r = new Float64Array(522), th = new Float64Array(7), hard = new Uint8Array(174);
+  const q = new Float64Array(522), r = new Float64Array(522), th = new Float64Array(8), fw = new Float64Array(8), hard = new Uint8Array(174);
   for (let n = 0; n < 174; n++) q[3 * n] = q[3 * n + 1] = q[3 * n + 2] = llr[n];
   let bestBad = 84, lastGain = 0;
   for (let it = 0; it < iters; it++) {
     for (let m = 0; m < 83; m++) {
-      const e = EDGES[m], L = e.length;
-      for (let i = 0; i < L; i++) th[i] = Math.tanh(0.5 * q[e[i]]);
-      for (let i = 0; i < L; i++) {
-        let p = 1;
-        for (let j = 0; j < L; j++) if (j !== i) p *= th[j];
-        r[e[i]] = 2 * Math.atanh(p > 0.999999 ? 0.999999 : p < -0.999999 ? -0.999999 : p);
+      // product of the other edges' tanh(q / 2) from the left and from the right; 2 atanh(p) = ln((1 + p) / (1 - p))
+      const e0 = EDGE_AT[m], L = EDGE_AT[m + 1] - e0;
+      let p = 1;
+      for (let i = 0; i < L; i++) { let x = q[EDGE_LIST[e0 + i]]; x = x > 30 ? 30 : x < -30 ? -30 : x; const ex = Math.exp(x), t = (ex - 1) / (ex + 1); th[i] = t; fw[i] = p; p *= t; }
+      p = 1;
+      for (let i = L - 1; i >= 0; i--) {
+        let x = fw[i] * p; p *= th[i];
+        x = x > 0.999999 ? 0.999999 : x < -0.999999 ? -0.999999 : x;
+        r[EDGE_LIST[e0 + i]] = Math.log((1 + x) / (1 - x));
       }
     }
-    for (let n = 0; n < 174; n++) {
-      const a = r[3 * n], b = r[3 * n + 1], c = r[3 * n + 2], post = llr[n] + a + b + c;
-      q[3 * n] = post - a; q[3 * n + 1] = post - b; q[3 * n + 2] = post - c;
+    for (let n = 0, k = 0; n < 174; n++, k += 3) {
+      const a = r[k], b = r[k + 1], c = r[k + 2], post = llr[n] + a + b + c;
+      q[k] = post - a; q[k + 1] = post - b; q[k + 2] = post - c;
       hard[n] = post < 0 ? 1 : 0;
     }
     let bad = 0;
-    for (let m = 0; m < 83; m++) { let s = 0; for (const n of CHECKS[m]) s ^= hard[n]; bad += s; }
+    for (let m = 0; m < 83; m++) { let x = 0; for (let i = EDGE_AT[m]; i < EDGE_AT[m + 1]; i++) x ^= hard[(EDGE_LIST[i] / 3) | 0]; bad += x; }
     if (!bad) return { bits: hard, iters: it + 1 };
     // give up when the number of unsatisfied checks has not improved for `stall` iterations
     if (bad < bestBad) { bestBad = bad; lastGain = it; } else if (it - lastGain >= stall) return null;
@@ -448,7 +452,7 @@ function coarse(audio, fmin, fmax, maxCand) {
   const N = 4096, hop = NSPS / 2, nfr = Math.floor((audio.length - NSPS) / hop) + 1;
   const df = FS / N, bmax = Math.ceil((fmax + 8 * TONE_HZ) / df) + 2, P = [];
   const win = new Float64Array(NSPS);
-  for (let i = 0; i < NSPS; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 0.5) / NSPS);
+  for (let i = 0; i < NSPS; i++) win[i] = 1 - X.hann - X.hann * Math.cos(2 * Math.PI * (i + 0.5) / NSPS);
   const re = new Float64Array(N), im = new Float64Array(N);
   for (let f = 0; f < nfr; f++) {
     re.fill(0); im.fill(0);
@@ -461,21 +465,24 @@ function coarse(audio, fmin, fmax, maxCand) {
   const off = Array.from({ length: 8 }, (_, k) => Math.round(k * TONE_HZ / df));
   const raw = [];
   const b0min = Math.max(1, Math.floor(fmin / df)), b0max = Math.min(bmax - off[7] - 1, Math.ceil(fmax / df));
-  const t0min = -25, t0max = nfr - 2 * 78 - 1 + 10;
+  const t0min = -25, t0max = nfr - 2 * 78 - 1 + 10 + X.late;
   const sc = new Float64Array(t0max - t0min + 1);
   for (let b0 = b0min; b0 <= b0max; b0++) {
     for (let t0 = t0min; t0 <= t0max; t0++) {
-      let sig = 0, all = 0;
+      let sig = 0, all = 0, share = 0, ns = 0;
       for (const so of [0, 36, 72])
         for (let k = 0; k < 7; k++) {
           const fr = t0 + 2 * (so + k);
           if (fr < 0 || fr >= nfr) continue;
           const row = P[fr];
-          sig += row[b0 + off[COSTAS[k]]];
-          for (let j = 0; j < 8; j++) all += row[b0 + off[j]];
+          const v = row[b0 + off[COSTAS[k]]]; let sum = 0;
+          for (let j = 0; j < 8; j++) sum += row[b0 + off[j]];
+          sig += v; all += sum; share += v / (sum + 1e-30); ns++;
         }
       const noise = (all - sig) / 7;
-      sc[t0 - t0min] = noise > 0 ? sig / noise : 0;
+      // the same per symbol: a burst of another station on one tone then spoils only that symbol
+      const m = share / ns, each = X.robust ? 7 * m / (1 - m + 1e-9) : 0;
+      sc[t0 - t0min] = noise > 0 ? Math.max(sig / noise, each) : 0;
     }
     // up to three time peaks per frequency (two stations can share a frequency at different DT)
     const peaks = [];
@@ -640,7 +647,7 @@ function crcOk(bits) {
 // A codeword from OSD or with assumed bits always fits somewhat, and the CRC lets 1 in 16384 through: on a full band
 // that is a false message every few minutes. So it also needs SURE: share of the soft bits that agree + 0.01 x sync
 // (up to 8). Codewords from noise: 0.86 ... 0.91 + 0.035; right ones on the real band 0.96 and more.
-const X = { sure: 0.95, z: 5, now: 2.5, minSync: 2.5, win: 2, passes: 3, ap: 1, add: 1, my: 1, maxBp: 40 };
+const X = { sure: 0.95, z: 5, now: 2.5, minSync: 2.5, win: 2, passes: 6, ap: 1, add: 1, my: 1, maxBp: 40, skip: 1, peaks: 2, late: 5, robust: 1, cand: 500, stall: 6, osd2: 32, hann: 0.25 };
 const sureOf = (q, sync) => q + 0.01 * Math.min(sync, 8);
 // share of the soft bits' weight that agrees with the codeword, over the bits that were not assumed
 function agreement(llr, bits, known) {
@@ -661,10 +668,10 @@ function assumed(llrs, sync, stall, mine) {
   for (const known of mine ? [mine, AP_CQ] : [AP_CQ]) for (let m = 0; m < llrs.length; m++) {
     const l = Float64Array.from(llrs[m], (v, i) => known[i] ? known[i] * 15 : v);
     let d = ldpcDecodeFast(l, 40, stall);
-    if (!d) { const o = osdDecode(l, OSD_DEPTH2); if (o) d = { bits: o.bits, iters: 0 }; }
+    if (!d) { const o = osdDecode(l, X.osd2); if (o) d = { bits: o.bits, iters: 0 }; }
     if (!d || !crcOk(d.bits)) continue;
     const sure = sureOf(agreement(llrs[m], d.bits, known), sync);
-    if (sure >= X.sure) { d.nsym = METRICS[m]; d.sure = sure; d.how = known === mine ? 'to me' : 'cq'; return d; }
+    if (sure >= X.sure) { d.nsym = m + 1; d.sure = sure; d.how = known === mine ? 'to me' : 'cq'; return d; }
   }
   return null;
 }
@@ -707,7 +714,7 @@ function remembered(f, mem, stall) {
   if (f.sync < X.minSync) return null;
   // how well this slot alone fits a codeword, in standard deviations: on the 97 check bits only, they differ in
   // about half of their places between any two messages, even when only the report differs
-  const l = f.llrs[f.llrs.length - 1];
+  const l = f.llrs[1];
   let ss = 0; for (let i = 77; i < 174; i++) ss += l[i] * l[i];
   const score = cw => { let x = 0; for (let i = 77; i < 174; i++) x += cw[i] ? -l[i] : l[i]; return x / Math.sqrt(ss); };
   // 1. added to the same station's unreadable signals 2 and 4 slots ago (same frequency and start time)
@@ -715,10 +722,10 @@ function remembered(f, mem, stall) {
   if (X.add) for (const set of old.length > 1 ? [...old.map(o => [o]), old] : old.map(o => [o])) for (let m = 0; m < f.llrs.length; m++) {
     const sum = Float64Array.from(f.llrs[m], (v, i) => set.reduce((x, o) => x + o.llrs[m][i], v) / Math.sqrt(set.length + 1));
     let d = ldpcDecodeFast(sum, 40, stall);
-    if (!d) { const o = osdDecode(sum, OSD_DEPTH2); if (o) d = { bits: o.bits, iters: 0 }; }
+    if (!d) { const o = osdDecode(sum, X.osd2); if (o) d = { bits: o.bits, iters: 0 }; }
     // the sum may show the older message while the station now sends the next one: this slot must fit too
-    if (d && crcOk(d.bits) && score(d.bits) >= X.now) { const sure = sureOf(agreement(sum, d.bits), f.sync); if (sure >= X.sure) return { bits: d.bits, iters: d.iters, nsym: METRICS[m], sure, how: 'added' }; }
-    const c = assumed([sum], f.sync, stall, mem.mine); if (c && score(c.bits) >= X.now) return Object.assign(c, { how: 'added cq', nsym: METRICS[m] });
+    if (d && crcOk(d.bits) && score(d.bits) >= X.now) { const sure = sureOf(agreement(sum, d.bits), f.sync); if (sure >= X.sure) return { bits: d.bits, iters: d.iters, nsym: m + 1, sure, how: 'added' }; }
+    const c = assumed([sum], f.sync, stall, mem.mine); if (c && score(c.bits) >= X.now) return Object.assign(c, { how: 'added cq', nsym: m + 1 });
   }
   // 2. compared with the texts expected here
   let best = null, z1 = -9, z2 = -9;
@@ -754,14 +761,31 @@ function fitKnown(bb, i0, dfo, tones) {
   return { i0: i0 + bi - 3 + (bi > 0 && bi < 6 ? top(P[bi - 1][bk], P[bi][bk], P[bi + 1][bk]) : 0),
            dfo: Math.round(dfo * 100) / 100 + es[bk] + (bk > 0 && bk < 6 ? 0.1 * top(P[bi][bk - 1], P[bi][bk], P[bi][bk + 1]) : 0) };
 }
+// a call that can exist: helped decodes with another one are inventions
+const callOk = c => /^(?:[A-Z]|[A-Z]{2}|[2-9][A-Z]|[A-Z][2-9])\d[A-Z]{1,3}$/.test(c) && !/^(?:Q|[KNWGFIMRB]\d\d)/.test(c);
+const plausible = text => {
+  if (text.startsWith('CQ ')) { const w = text.split(' '); return w.length <= 4 && callOk((w.length === 4 || (w.length === 3 && !/^[A-R]{2}\d\d$/.test(w[2])) ? w[2] : w[1]).replace(/\/[RP]$/, '')); }
+  const w = text.split(' '); return w.length <= 4 && w.slice(0, 2).every(c => c.startsWith('<') || callOk(c.replace(/\/[RP]$/, '')));
+};
 // one candidate -> decode or null
-function decodeCandidate(spec, c, hashes, stall, mine) {
+function decodeCandidate(spec, c, hashes, stall, mine, mode) {
   const bb = baseband(spec, c.f0);
   const fOff = c.f0 + 3.5 * TONE_HZ - bb.fc;             // rounding of the band centre
-  let best = { coh: -1 };
-  const i00 = Math.round(c.frame * NSPS / 2 / (FS / FS2)), look = (i0, dfo, range, step) => { const r = syncPhase(bb, i0, dfo, range, step); if (r.coh > best.coh) best = r; };
+  const i00 = Math.round(c.frame * NSPS / 2 / (FS / FS2)), grid = [];
   for (let di = -18; di <= 18; di += 3)                     // coarse: 3 samples (16 ms), 0.3 Hz
-    for (let dfo = -2.4; dfo <= 2.41; dfo += 1.2) look(i00 + di, fOff + dfo, 0.6, 0.3);
+    for (let dfo = -2.4; dfo <= 2.41; dfo += 1.2) grid.push(syncPhase(bb, i00 + di, fOff + dfo, 0.6, 0.3));
+  grid.sort((a, b) => b.coh - a.coh);
+  const second = mode.peaks > 1 && grid.find(g => g.coh > 0.5 * grid[0].coh && (Math.abs(g.i0 - grid[0].i0) > 4 || Math.abs(g.dfo - grid[0].dfo) > 0.7));
+  let fail = null;
+  for (const start of second ? [grid[0], second] : [grid[0]]) {
+    const d = decodeAt(spec, bb, fOff, start, hashes, stall, mine, mode);
+    if (d && !d.fail) return d;
+    if (d && (!fail || d.sync > fail.sync)) fail = d;
+  }
+  return fail;
+}
+function decodeAt(spec, bb, fOff, best, hashes, stall, mine, mode) {
+  const look = (i0, dfo, range, step) => { const r = syncPhase(bb, i0, dfo, range, step); if (r.coh > best.coh) best = r; };
   for (const [r, st] of [[0.3, 0.1], [0.1, 0.05]]) { const b = best; best = { coh: -1 }; for (let di = -1; di <= 1; di++) look(b.i0 + di, b.dfo, r, st); }
   best.s = syncScore(bb, best.i0, best.dfo);
   if (best.s < 2) return null;
@@ -769,21 +793,21 @@ function decodeCandidate(spec, c, hashes, stall, mine) {
   // bit metrics from single symbols, then from triples added in phase, until one decodes; OSD last
   let d = null;
   const llrs = [];
-  for (const n of METRICS) {
+  for (const n of mode.metrics) {
     const l = softBits(a, best.dfo, n);
     llrs.push(l);
     if ((d = ldpcDecodeFast(l, X.maxBp, stall))) { d.nsym = n; break; }
   }
   // BP failed: OSD for candidates with a usable sync (on the real band +14 % decodes for +8 % time, no
   // false decodes in 40 noise slots; the CRC-14 below is its check)
-  if (!d && best.s >= OSD_SYNC) for (const m of OSD_METRICS) {
-    const o = osdDecode(llrs[m], OSD_DEPTH2);
+  if (!d && best.s >= OSD_SYNC) for (const m of mode.osd) {
+    const o = osdDecode(llrs[m], X.osd2);
     if (!o || !crcOk(o.bits)) continue;
     const sure = sureOf(agreement(llrs[m], o.bits), best.s);
-    if (sure >= X.sure) { d = { bits: o.bits, iters: 0, nsym: METRICS[m], sure, how: 'osd' }; break; }
+    if (sure >= X.sure) { d = { bits: o.bits, iters: 0, nsym: m + 1, sure, how: 'osd' }; break; }
   }
   if (!d && X.ap) d = assumed(llrs, best.s, stall, mine);
-  if (!d) return { fail: true, freq: c.f0 + (best.dfo - fOff), dt: best.i0 / FS2 - 0.5, sync: best.s, llrs, bb, i0: best.i0, dfo: best.dfo, a, spec };
+  if (!d) return { fail: true, freq: bb.fc - 3.5 * TONE_HZ + best.dfo, dt: best.i0 / FS2 - 0.5, sync: best.s, llrs, bb, i0: best.i0, dfo: best.dfo, a, spec };
   return finish(spec, bb, best, a, d, llrs, hashes);
 }
 // codeword -> message, SNR, exact time and frequency; null if it is not a message
@@ -792,7 +816,7 @@ function finish(spec, bb, best, a, d, llrs, hashes) {
   for (let i = 0; i < 14; i++) if (crc[i] !== d.bits[77 + i]) return null;
   if (d.bits.every(x => x === 0)) return null;
   const text = unpack77(bits77, hashes);
-  if (text === null) return null;
+  if (text === null || (d.how && d.how !== 'expected' && bits77[74] === 0 && !plausible(text))) return null;
   // SNR in 2500 Hz: decoded tone power against the other tones (noise per 6.25 Hz bin)
   const tones = symbols(d.bits);
   let ps = 0, pn = 0;
@@ -847,33 +871,39 @@ function subtract(audio, d) {
 // opt.memory (FT8.Memory) and opt.slot (count of 15 s slots) let it use earlier slots, opt.my the user's call.
 // Every decode names its way in `how`: undefined = plain, 'osd', 'cq' / 'to me' (bits assumed), 'added' (to earlier slots),
 // 'expected' (compared with the texts that can follow here).
-// Effort (16 recorded 40 m slots, 487 decodes by jt9 -d 3 on single slots, Node on the PC): the defaults 456 in common and 60
-// more; { stall: 6, maxCand2: 120 } (BP stops after 6 iterations without fewer unsatisfied checks, 120 candidates in passes
-// 2 and 3; for phones) 446 and 45 more in about half the time.
+// Effort (12 recorded 40 m slots, Node on the PC): the defaults 309 messages in 2.3 s per slot (jt9 -d 3 with history 297, multithreaded
+// 329); for phones { stall: 4, maxCand: 160, maxCand2: 100, passes: 5, peaks: 1 }: 293 in 0.9 s.
 function decode(audio, opt = {}) {
   const fmin = opt.fmin || 150, fmax = opt.fmax || 3100, hashes = opt.hashes || null, passes = opt.passes || X.passes;
   const t0 = Date.now(), work = Float32Array.from(audio), found = new Map(), mem = opt.memory || null;
+  const mode = { metrics: opt.metrics || METRICS, osd: opt.metrics ? opt.metrics.map((_, i) => i) : OSD_METRICS, peaks: opt.peaks || X.peaks };
   let ncand = 0;
   const mine = opt.my ? assume(`${opt.my} K1ABC FN42`, true) : null;
   if (mem) { mem.my = opt.my || ''; mem.mine = mine; mem.start(opt.slot); }
-  let failed = [];
-  const take = (d, fresh) => { if (d && !found.has(d.text)) { found.set(d.text, d); fresh.push(d); } };
+  // A candidate that failed fails again as long as nothing was subtracted near it: tried[] remembers them.
+  let failed = [], tried = [], fresh = [];
+  const take = d => { if (d && !found.has(d.text)) { found.set(d.text, d); fresh.push(d); } };
   for (let pass = 0; pass < passes; pass++) {
-    const cands = coarse(work, fmin, fmax, pass ? (opt.maxCand2 || 250) : (opt.maxCand || 250));
-    ncand += cands.length;
+    const cands = coarse(work, fmin, fmax, pass ? (opt.maxCand2 || X.cand) : (opt.maxCand || X.cand));
     const re = new Float64Array(NBIG), im = new Float64Array(NBIG);
     re.set(work.subarray(0, Math.min(work.length, NBIG)));
     fft(re, im);
-    const spec = { re, im, len: Math.min(work.length, NBIG) }, fresh = [];
-    failed = [];
+    const spec = { re, im, len: Math.min(work.length, NBIG) };
+    if (X.skip) { const near = f => fresh.some(d => Math.abs(d.freq - f) < 60); tried = tried.filter(t => !near(t.f0)); failed = failed.filter(f => !near(f.freq)); } else { tried = []; failed = []; }
+    fresh = [];
     for (const c of cands) {
-      const d = decodeCandidate(spec, c, hashes, opt.stall || 99, mine);
-      if (d && d.fail) failed.push(d); else take(d, fresh);
+      if (tried.some(t => Math.abs(t.f0 - c.f0) < 0.1 && t.frame === c.frame)) continue;
+      ncand++;
+      const d = decodeCandidate(spec, c, hashes, opt.stall || X.stall, mine, mode);
+      if (d && !d.fail) { take(d); continue; }
+      tried.push(c); if (d) failed.push(d);
     }
     // nothing new without help, or the last pass: the memory
     if (mem && (!fresh.length || pass === passes - 1)) for (const f of failed) {
-      const d = remembered(f, mem, opt.stall || 99);
-      if (d) { const r = finish(spec, f.bb, { i0: f.i0, dfo: f.dfo, s: f.sync }, f.a, d, f.llrs, hashes); if (r) { f.done = true; take(r, fresh); } }
+      if (f.asked) continue;
+      f.asked = true;
+      const d = remembered(f, mem, opt.stall || X.stall);
+      if (d) { const r = finish(spec, f.bb, { i0: f.i0, dfo: f.dfo, s: f.sync }, f.a, d, f.llrs, hashes); if (r) { f.done = true; take(r); } }
     }
     if (!fresh.length) break;
     for (const d of fresh) subtract(work, d);

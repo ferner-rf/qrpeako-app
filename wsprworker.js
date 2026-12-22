@@ -1,6 +1,6 @@
 // WSPR decoding off the page's main thread: one 2-minute period (12 kS/s) per message, spots back.
 'use strict';
-importScripts('ft8.js?v=cfa2d37', 'wspr.js?v=cfa2d37');          // ft8.js provides the FFT
+importScripts('ft8.js?v=e55920a', 'wspr.js?v=e55920a');          // ft8.js provides the FFT
 onmessage = e => {
   const { period, audio } = e.data;
   const res = WSPR.decode(audio);

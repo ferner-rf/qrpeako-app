@@ -1,7 +1,7 @@
 // FT8 / FT4 decoding off the page's main thread: one slot (12 kS/s) per message, results back.
 // The hash book (calls heard in full, to name <...> calls) lives as long as the worker.
 'use strict';
-importScripts('ft8.js?v=cfa2d37', 'ft4.js?v=cfa2d37');
+importScripts('ft8.js?v=e55920a', 'ft4.js?v=e55920a');
 const hashes = new FT8.HashBook();
 // what earlier FT8 slots tell (FT8.Memory): only for pages that name the dial frequency (opt.dial); a new one starts afresh
 let memory = null, dial = null;
