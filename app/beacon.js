@@ -1,7 +1,7 @@
 // WSPR: listens to every 2-minute period (decoder in wsprworker.js) and, while the beacon is on, sends in a random share of
 // them: 'wspr load' + PTT 0.9 s after the even minute; the board ends the transmission after 110.6 s.
-import { radio } from './radio.js?v=103a31a';
-import { every250 } from './digi.js?v=103a31a';
+import { radio } from './radio.js?v=cfa2d37';
+import { every250 } from './digi.js?v=cfa2d37';
 /* global WSPR */
 export const DBM = [0, 3, 7, 10, 13, 17, 20, 23, 27, 30, 33, 37, 40, 43, 47, 50, 53, 57, 60];
 export const toDbm = w => { const d = 10 * Math.log10(Math.max(1e-3, w) * 1000); return DBM.reduce((a, b) => Math.abs(b - d) < Math.abs(a - d) ? b : a); };
@@ -28,7 +28,7 @@ export class Beacon {
     if (this.offs === null || est < this.offs || est > this.offs + 0.25 || now - this.offsAt > 30) { this.offs = est; this.offsAt = now; }
   }
   work(m) {
-    if (!this.worker) { this.worker = new Worker('wsprworker.js?v=103a31a'); this.worker.onmessage = e => this.result(e.data); this.worker.onerror = e => { this.busy = false; this.cb.onError('Decoder: ' + e.message); }; }
+    if (!this.worker) { this.worker = new Worker('wsprworker.js?v=cfa2d37'); this.worker.onmessage = e => this.result(e.data); this.worker.onerror = e => { this.busy = false; this.cb.onError('Decoder: ' + e.message); }; }
     this.worker.postMessage(m, [m.audio.buffer]);
   }
   result(r) { this.busy = false; if (this.on && r.period >= this.since) this.cb.onPeriod({ period: r.period, spots: r.spots, ms: r.ms, note: '' }); }

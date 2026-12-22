@@ -1,7 +1,7 @@
 // Sound: the board's receive audio to the speaker, the microphone to the board. Both over the WebUSB stream.
-import { radio } from './radio.js?v=103a31a';
-import { T_AUDIO_TX } from './proto.js?v=103a31a';
-import { RX_WORKLET, TX_WORKLET } from './worklets.js?v=103a31a';
+import { radio } from './radio.js?v=cfa2d37';
+import { T_AUDIO_TX } from './proto.js?v=cfa2d37';
+import { RX_WORKLET, TX_WORKLET } from './worklets.js?v=cfa2d37';
 const BOARD_RE = /qrpeako|pid\.codes test pid|1209:0001/i;
 const module = async (ctx, src) => { const u = URL.createObjectURL(new Blob([src], { type: 'application/javascript' })); await ctx.audioWorklet.addModule(u); URL.revokeObjectURL(u); };
 

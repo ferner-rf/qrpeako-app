@@ -1,14 +1,14 @@
 // User interface (docs/app-concept.md): one mode choice sets everything, one main button, the board is the truth.
-import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=103a31a';
-import { txReasons, txStates } from './proto.js?v=103a31a';
-import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=103a31a';
-import { Digi, MODES, every250 } from './digi.js?v=103a31a';
-import { player, mic } from './audio.js?v=103a31a';
-import { Waterfall } from './waterfall.js?v=103a31a';
-import { country, gridLL, path } from './geo.js?v=103a31a';
-import { Log, adif, bandName } from './log.js?v=103a31a';
-import { Morse, FILTERS } from './morse.js?v=103a31a';
-import { Beacon, HALF, PERIOD, toDbm } from './beacon.js?v=103a31a';
+import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=cfa2d37';
+import { txReasons, txStates } from './proto.js?v=cfa2d37';
+import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=cfa2d37';
+import { Digi, MODES, every250 } from './digi.js?v=cfa2d37';
+import { player, mic } from './audio.js?v=cfa2d37';
+import { Waterfall } from './waterfall.js?v=cfa2d37';
+import { country, gridLL, path } from './geo.js?v=cfa2d37';
+import { Log, adif, bandName } from './log.js?v=cfa2d37';
+import { Morse, FILTERS } from './morse.js?v=cfa2d37';
+import { Beacon, HALF, PERIOD, toDbm } from './beacon.js?v=cfa2d37';
 /* global FT8 */
 const $ = i => document.getElementById(i), all = (s, f) => document.querySelectorAll(s).forEach(f);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
