@@ -3,10 +3,10 @@
 // into VERSION, so every publish installs a new worker. The new worker waits until the page asks it to
 // take over (the "Update" button), never in the middle of a transmission. Other origins (wspr.live)
 // are not touched.
-const VERSION = '60a3b03';
+const VERSION = '22cea69';
 const CACHE = 'qrpeako-' + VERSION;
 const FILES = ['./', 'index.html', 'impressum.html', 'ft8.js', 'ft4.js', 'ft8worker.js', 'wspr.js', 'wsprworker.js', 'cw.js',
-  ...['app.css', ...['main', 'radio', 'proto', 'demo', 'digi', 'qso', 'audio', 'worklets', 'waterfall', 'geo', 'log', 'morse', 'beacon', 'antenna', 'crystal', 'logbook', 'clean', 'map', 'world', 'scan', 'voice'].map(m => m + '.js')].map(f => 'app/' + f), 'classic/index.html', 'next/index.html',
+  ...['app.css', ...['main', 'radio', 'proto', 'demo', 'digi', 'qso', 'audio', 'worklets', 'waterfall', 'geo', 'log', 'morse', 'beacon', 'antenna', 'crystal', 'logbook', 'clean', 'map', 'world', 'scan', 'voice', 'fwupdate'].map(m => m + '.js')].map(f => 'app/' + f), 'classic/index.html', 'next/index.html',
   'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 
 self.addEventListener('install', e => {

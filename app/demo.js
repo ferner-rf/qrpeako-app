@@ -1,6 +1,6 @@
 // Simulated board: the same frames as the real one (docs/usb-protocol.md), nine bands, telemetry of STATUS version 6 and
 // stations that answer in FT8 / FT4, so that a whole contact can be tried without a radio. Nothing is transmitted.
-import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT } from './proto.js?v=60a3b03';
+import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT, T_FW_DATA, T_FW_ACK } from './proto.js?v=22cea69';
 /* global FT8, FT4, CW, WSPR */
 function loPlan(wanted, cur, forceRef = 0) {   // firmware/src/clocks/lo_plan.c rule, 25 MHz crystal
   const X = 25e6, lo = 3000, hi = 38000, centre = (lo + hi) / 2;
@@ -135,6 +135,18 @@ export function startDemo(push) {
     while (vna.n < due && n++ < 20) { const f = vna.q[vna.n++], [re, im] = gamma(f); out += `P ${f} 1 ${(re + 0.004 * (rand() - 0.5)).toFixed(5)} ${(im + 0.004 * (rand() - 0.5)).toFixed(5)} 0.0040 0\n`; }
     text(`VNAR ${vna.n < vna.total || n ? 1 : 0} ${vna.n} ${vna.total} 0\n${out}`);
   }
+  // firmware update: accepts everything, 'restarts' into the other partition and confirms after 3 s
+  const fw = { part: 'A', version: '0.1', size: 0, at: 0, since: -1e9, image: null };
+  function fwCmd(a) {
+    if (a[1] === 'begin') { Object.assign(fw, { size: +a[2], at: 0, image: new Uint8Array(+a[2]) }); return text('fw: ok\n'); }
+    if (a[1] === 'commit') { if (!fw.size || fw.at !== fw.size) return text('fw: refused: image incomplete\n'); Object.assign(fw, { part: fw.part === 'A' ? 'B' : 'A', size: 0, since: performance.now() }); return text('fw: ok\n'); }
+    text(`fw: version ${fw.version} build demo board 3 partition ${fw.part} ${performance.now() - fw.since < 3000 ? 'trial' : 'confirmed'}\n`);
+  }
+  function fwData(p) {
+    const o = new DataView(p.buffer, p.byteOffset).getUint32(0, true), n = p.length - 4, a = new Uint8Array(5); if (o === fw.at) fw.at += n;
+    if (o + n === fw.at && fw.at % 4096 && fw.at !== fw.size) return;
+    new DataView(a.buffer).setUint32(0, fw.at, true); push(T_FW_ACK, a);
+  }
   function handle(line) {
     const a = line.trim().split(/\s+/), k = a.slice(0, 2).join(' ');
     if (line === 'demo deaf') st.deaf = true;
@@ -163,6 +175,7 @@ export function startDemo(push) {
     else if (/^ft[48] load/.test(line)) st.loaded = true;                                  // as the firmware: a stopped message stays loaded, the next PTT sends it
     else if (line === 'ft8 clear') { if (st.tx) return; st.loaded = false; text('ft8: cleared\n'); }
     else if (line === 'demo loaded') text(`demo loaded ${!!st.loaded}\n`);
+    else if (a[0] === 'fw') fwCmd(a);
     else if (a[0] === 'wspr') { text('wspr load: ok\n'); }
     else if (line === 'xtal ref') text(`xtal ref: +80.000 ppm, crystal now ${st.xtal < 0 ? '' : '+'}${st.xtal.toFixed(3)} ppm\n`);
     else if (a[0] === 'stream' || a[0] === 'xtal') return;
@@ -170,9 +183,9 @@ export function startDemo(push) {
   }
   const timer = setInterval(frame, 1000 / 23);
   return {
-    kind: 'demo',
+    kind: 'demo', stays: true,
     hint(x) { if (x.mode) st.digi = x.mode; if (x.sent) answerTo(x.sent); },     // what the board would hear on the air
-    send: async (type, bytes) => { if (type === T_CMD) { const l = dec.decode(bytes); setTimeout(() => handle(l), 5); } },
+    send: async (type, bytes) => { if (type === T_CMD) { const l = dec.decode(bytes); setTimeout(() => handle(l), 5); } else if (type === T_FW_DATA) { const p = bytes.slice(); setTimeout(() => fwData(p), 5); } },
     close: async () => { clearInterval(timer); clearInterval(st.audio && st.audio.timer); },
   };
 }

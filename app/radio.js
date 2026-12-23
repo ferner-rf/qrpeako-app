@@ -1,6 +1,6 @@
 // The board behind one object: link (WebUSB or demo), last status and spectrum, capabilities. The UI only listens.
-import * as P from './proto.js?v=60a3b03';
-import { startDemo } from './demo.js?v=60a3b03';
+import * as P from './proto.js?v=22cea69';
+import { startDemo } from './demo.js?v=22cea69';
 
 export const store = {
   get(k, d) { try { const v = localStorage.getItem('qrpeako-' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -30,7 +30,8 @@ const parser = new P.FrameParser((type, flags, p) => {
   else if (type === P.T_AUDIO) {
     const v = new DataView(p.buffer, p.byteOffset, p.byteLength), n = v.getUint16(4, true);
     radio.emit('audio', { first: v.getUint32(0, true), s: new Int16Array(p.buffer.slice(p.byteOffset + 8, p.byteOffset + 8 + 2 * n)) });
-  } else if (type === P.T_TEXT) {
+  } else if (type === P.T_FW_ACK) radio.emit('fwack', p);
+  else if (type === P.T_TEXT) {
     const t = dec.decode(p), c = P.parseCaps(t);
     if (c) { radio.caps = c; radio.emit('caps', c); }
     const st = t.match(/^station: call (\S+) grid (\S+) power ([\d.]+) ft8hz (\d+)(?: xtal ([+-]?[\d.]+))?(?: at ([-\d.]+) C)?/m);
@@ -43,7 +44,7 @@ function lost(why) { radio.link = null; radio.status = null; radio.emit('link', 
 function begin(link, name) {
   Object.assign(radio, { link, name, caps: CAPS_OLD, status: null, spec: null });
   radio.emit('link', '');
-  radio.cmd('stream on', true); radio.cmd('caps', true); radio.cmd('station', true); radio.cmd('stream audio on', true);
+  radio.cmd('stream on', true); radio.cmd('caps', true); radio.cmd('station', true); radio.cmd('fw', true); radio.cmd('stream audio on', true);
   if (link.kind === 'usb') {                              // the crystal follows this computer's USB clock, as in the old app
     const xr = store.get('xtalref', null);
     if (xr !== null) radio.cmd(`xtal ref ${xr >= 0 ? '+' : ''}${Number(xr).toFixed(3)}`, true);

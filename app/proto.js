@@ -1,5 +1,5 @@
 // Frames of the browser protocol (docs/usb-protocol.md). Taken over from ../index.html, plus STATUS version 6 and 'caps'.
-export const T_CMD = 0x01, T_AUDIO_TX = 0x02, T_TEXT = 0x81, T_SPECTRUM = 0x82, T_STATUS = 0x83, T_AUDIO = 0x84;
+export const T_CMD = 0x01, T_AUDIO_TX = 0x02, T_FW_DATA = 0x03, T_TEXT = 0x81, T_SPECTRUM = 0x82, T_STATUS = 0x83, T_AUDIO = 0x84, T_FW_ACK = 0x85;
 export const VID = 0x1209, PID = 0x0001;
 
 export function crc16(bytes, crc = 0xFFFF) {
@@ -63,7 +63,7 @@ export function parseStatus(p) {
 }
 export const txStates = ['RX', 'TX prep', 'TX', 'TX end', 'TX hang'];
 export const txReasons = ['none', 'released', 'keepalive lost', 'time-out', 'outside band', 'mode (TX: USB / LSB; CW only from the keyer; no AM)',
-                   'USB supply < 1.5 A', 'PA temperature', 'fault', 'busy'];
+                   'USB supply < 1.5 A', 'PA temperature', 'fault', 'busy', 'no valid calibration, or firmware for another board'];
 export const pttSources = ['-', 'app', 'CAT', 'console'];
 
 // STATUS version 6: values without their valid bit become undefined ("not measured")

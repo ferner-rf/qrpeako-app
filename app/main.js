@@ -1,21 +1,22 @@
 // User interface (docs/app-concept.md): one mode choice sets everything, one main button, the board is the truth.
-import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=60a3b03';
-import { txReasons, txStates } from './proto.js?v=60a3b03';
-import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=60a3b03';
-import { Digi, MODES, every250 } from './digi.js?v=60a3b03';
-import { player, mic } from './audio.js?v=60a3b03';
-import { Waterfall } from './waterfall.js?v=60a3b03';
-import { country, gridLL, path, gridOf } from './geo.js?v=60a3b03';
-import { Log, bandName } from './log.js?v=60a3b03';
-import { Logbook, saveFile } from './logbook.js?v=60a3b03';
-import { Morse, FILTERS } from './morse.js?v=60a3b03';
-import { Beacon, HALF, PERIOD, toDbm } from './beacon.js?v=60a3b03';
-import { Antenna } from './antenna.js?v=60a3b03';
-import { Crystal } from './crystal.js?v=60a3b03';
-import { last } from './clean.js?v=60a3b03';
-import { WorldMap } from './map.js?v=60a3b03';
-import { Scan } from './scan.js?v=60a3b03';
-import { VoiceCq } from './voice.js?v=60a3b03';
+import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=22cea69';
+import { txReasons, txStates } from './proto.js?v=22cea69';
+import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=22cea69';
+import { Digi, MODES, every250 } from './digi.js?v=22cea69';
+import { player, mic } from './audio.js?v=22cea69';
+import { Waterfall } from './waterfall.js?v=22cea69';
+import { country, gridLL, path, gridOf } from './geo.js?v=22cea69';
+import { Log, bandName } from './log.js?v=22cea69';
+import { Logbook, saveFile } from './logbook.js?v=22cea69';
+import { Morse, FILTERS } from './morse.js?v=22cea69';
+import { Beacon, HALF, PERIOD, toDbm } from './beacon.js?v=22cea69';
+import { Antenna } from './antenna.js?v=22cea69';
+import { Crystal } from './crystal.js?v=22cea69';
+import { last } from './clean.js?v=22cea69';
+import { WorldMap } from './map.js?v=22cea69';
+import { Scan } from './scan.js?v=22cea69';
+import { VoiceCq } from './voice.js?v=22cea69';
+import { FwUpdate, parseUf2 } from './fwupdate.js?v=22cea69';
 /* global FT8 */
 const $ = i => document.getElementById(i), all = (s, f) => document.querySelectorAll(s).forEach(f);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -329,6 +330,20 @@ function ui() {
   $('pwrt').textContent = `Wanted ${W(watts(st.level))}${why() ? `, now ${W(watts(outLevel()))}, ${why()}` : ''}.`;
 }
 
+/* ---- firmware of the radio */
+const fw = new FwUpdate(radio, () => { if ($('su-fw')) fwCard(); }); let fwFile = null;
+function fwCard() {
+  const i = radio.link && fw.info, e = $('su-fw');
+  if (fw.busy) { e.innerHTML = `<p>${esc(fw.msg)}. Leave the radio connected.</p><progress max="1" value="${fw.share.toFixed(3)}" aria-label="Progress"></progress>`; return; }
+  e.innerHTML = `<p>${!radio.link ? 'Shown when the radio is connected.' : i ? `Version ${esc(i.version)}${i.trial ? ', checking itself' : ''}` : 'Older firmware without a version number.'}</p>` + (fw.msg ? `<p><b>${esc(fw.msg)}</b></p>` : '') +
+    (!i ? '' : !i.can ? '<p class="dim">This is a development firmware. It is not updated from the app.</p>' : fwFile ? `<p>The file has version ${esc(fwFile.version || 'unknown')}.</p><button id="su-fwgo">Install</button> <button id="su-fwno">Cancel</button>`
+      : '<label class="btn" for="su-fwf">Choose a firmware file</label><input type="file" id="su-fwf" accept=".uf2" class="vh"><p class="dim">Settings and calibration stay. If something goes wrong, the radio keeps its present firmware.</p>');
+  if ($('su-fwf')) $('su-fwf').onchange = async x => { const f = x.target.files[0]; fw.msg = ''; try { if (f) fwFile = parseUf2(await f.arrayBuffer()); } catch (y) { fw.msg = y.message; } if ($('su-fw')) fwCard(); };
+  if ($('su-fwno')) $('su-fwno').onclick = () => { fwFile = null; fw.msg = ''; fwCard(); };
+  if ($('su-fwgo')) $('su-fwgo').onclick = async () => { if (busy()) stopAll(); const f = fwFile; fwFile = null; fw.msg = 'Preparing'; const ok = await fw.run(f); toast(fw.msg); if (ok) conlog(fw.msg); };
+}
+radio.on('fwack', p => fw.ack(p));
+
 /* ---- log, setup, lab */
 const field = (id, l, c) => `<div class="f"><label for="${id}">${l}</label>${c}</div>`, card = (t, tag, h) => `<div class="card"><span class="tag">${tag}</span><h2>${t}</h2>${h}</div>`;
 const VIEWS = {
@@ -341,10 +356,11 @@ const VIEWS = {
       card('Sound', D, field('su-out', 'Listen on', '<select id="su-out"></select>') + field('su-in', 'Microphone', '<select id="su-in"></select>') + '<button id="su-names">Show device names</button>') +
       card('USB supply', 'Until the radio restarts', `<p id="su-cap"></p>${field('su-ovr', 'Lift the limit', '<input type="checkbox" id="su-ovr">')}<p class="dim">Only with a supply that can deliver 2.5 A. A weak port may switch off. The protection of the radio stays active.</p>`) +
       card('Frequency accuracy', R, '<div id="su-x"></div>') +
+      card('Firmware', R, '<div id="su-fw"></div>') +
       card('Display and app', D, field('su-th', 'Appearance', '<select id="su-th"><option value="">As the system</option><option value="light">Light</option><option value="dark">Dark</option></select>') + field('su-auto', 'Connect by itself', '<input type="checkbox" id="su-auto">')) +
       card('Not moved yet', '', '<p>The calibration for the antenna check, the component tester and free sweeps are still in the previous app. Station data and log are shared.</p><a class="btn" id="old" href="classic/">Open the previous app</a>') +
       card('About', '', `<p id="su-about"></p>${radio.link ? '<button id="su-off">Disconnect</button>' : ''}<div class="maker">${document.querySelector('#maker').innerHTML}</div><p><a href="impressum.html">Legal notice and privacy</a></p>`) + '</div>';
-    crystal.view($('su-x'));
+    crystal.view($('su-x')); fwCard();
     const save = (k, v) => { st[k] = v; radio.myCall = st.call; radio.cmd(`station ${k} ${v || '-'}`, true); store.set('ft8' + k, v); panel(); };
     $('su-call').onchange = e => { const v = e.target.value = e.target.value.trim().toUpperCase(); if (v && !FT8.stdCall6(v)) toast('FT8 needs a standard call such as OE3XYZ.'); save('call', v); };
     $('su-grid').onchange = e => { const v = e.target.value.trim(), g = e.target.value = v.slice(0, 4).toUpperCase() + v.slice(4).toLowerCase(); if (g && !gridLL(g)) return toast('A locator looks like JN88 or JN88ee.'); save('grid', g); };
@@ -394,14 +410,14 @@ radio.on('status', s => {
 radio.on('caps', () => { st.setAt = Date.now(); setMode(st.mode, st.band); });
 radio.on('station', s => { if (radio.link.kind === 'usb') { st.call = s.call; st.grid = s.grid; } radio.myCall = st.call; st.level = Math.max(0.05, Math.min(1, s.power)); $('pwr').value = st.level; crystal.station(s); panel(); });
 radio.on('text', t => {
-  if (/^caps:|^ft8: cleared/.test(t) || ant.text(t)) return; crystal.text(t); conlog(t);
+  if (/^caps:|^ft8: cleared/.test(t) || ant.text(t) || fw.text(t)) return; crystal.text(t); conlog(t);
   const p = t.match(/^ptt on: (.+)/m); if (/^cw send: refused/m.test(t)) morse.refused();
   if (p && !/^ok/.test(p[1])) { digi.halt(); beacon.halt(); vcq.stop(); hush(false); toast('The radio refused to transmit: ' + p[1] + '.'); }
   else if (/^refused|: refused|^cannot /i.test(t)) toast('Radio: ' + t.trim().split('\n')[0]);
 });
 radio.on('log', conlog);
 radio.on('link', w => {
-  if (w) toast(w); ant.reset(); scan.show = false; if (scan.on) { scan.on = false; } scan.res = radio.link && radio.link.kind === 'demo' ? {} : store.get('n-scan', {}); hear.clear(); last.clear(); crystal.reset(); vcq.stop(); st.txf = st.back = null; hush(false); digi.halt(); beacon.halt(); beacon.offs = null; morse.reset(); st.started = false; st.setAt = Date.now(); st.slots = []; st.dt = st.swr = null; mic.stop(); if (!radio.link) player.stop();
+  if (w && !fw.busy) toast(w); fw.info = null; if (!fw.busy) { fw.msg = ''; fwFile = null; } if ($('su-fw')) fwCard(); ant.reset(); scan.show = false; if (scan.on) { scan.on = false; } scan.res = radio.link && radio.link.kind === 'demo' ? {} : store.get('n-scan', {}); hear.clear(); last.clear(); crystal.reset(); vcq.stop(); st.txf = st.back = null; hush(false); digi.halt(); beacon.halt(); beacon.offs = null; morse.reset(); st.started = false; st.setAt = Date.now(); st.slots = []; st.dt = st.swr = null; mic.stop(); if (!radio.link) player.stop();
   document.body.classList.toggle('demo', !!radio.link && radio.link.kind === 'demo'); log.demo(!!radio.link && radio.link.kind === 'demo');
   $('link').textContent = radio.link ? radio.link.kind === 'demo' ? 'Demo, nothing is transmitted' : radio.name : 'Not connected'; $('off').hidden = !radio.link;
   if (radio.link) setTimeout(() => { if (radio.link && radio.caps.old) setMode(st.mode, st.band); }, 1200);      // firmware without caps

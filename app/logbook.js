@@ -1,7 +1,7 @@
 // The Log section: contacts, search, summit / park activation, copy to a file and back.
-import { adif, parseAdif, bandName, refsIn, progOf, count, PROGS } from './log.js?v=60a3b03';
-import { country } from './geo.js?v=60a3b03';
-import { WorldMap } from './map.js?v=60a3b03';
+import { adif, parseAdif, bandName, refsIn, progOf, count, PROGS } from './log.js?v=22cea69';
+import { country } from './geo.js?v=22cea69';
+import { WorldMap } from './map.js?v=22cea69';
 const $ = i => document.getElementById(i), esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), num = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 export function saveFile(name, data, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
 

@@ -468,10 +468,10 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-radius: 4px;
   <button id="mmute">Mute</button>
   <button id="mptt" class="ptt" aria-pressed="false">PTT</button>
 </div>
-<script src="../ft8.js?v=60a3b03"></script>
-<script src="../ft4.js?v=60a3b03"></script>
-<script src="../wspr.js?v=60a3b03"></script>
-<script src="../cw.js?v=60a3b03"></script>
+<script src="../ft8.js?v=22cea69"></script>
+<script src="../ft4.js?v=22cea69"></script>
+<script src="../wspr.js?v=22cea69"></script>
+<script src="../cw.js?v=22cea69"></script>
 <script>
 'use strict';
 // ---------------------------------------------------------------- protocol (docs/usb-protocol.md)
@@ -573,7 +573,7 @@ function parseStatus(p) {
 }
 const txStates = ['RX', 'TX prep', 'TX', 'TX end', 'TX hang'];
 const txReasons = ['none', 'released', 'keepalive lost', 'time-out', 'outside band', 'mode (TX: USB / LSB; CW only from the keyer; no AM)',
-                   'USB supply < 1.5 A', 'PA temperature', 'fault', 'busy'];
+                   'USB supply < 1.5 A', 'PA temperature', 'fault', 'busy', 'no valid calibration, or firmware for another board'];
 const pttSources = ['-', 'app', 'CAT', 'console'];
 
 // ---------------------------------------------------------------- transport: WebUSB or demo
@@ -1384,7 +1384,7 @@ function ft8Tick() {
   }
   if (have < m.need) { $('ft8st').textContent = `slot ${hms(slot)}: only ${(have / 12000).toFixed(1)} s of audio, not decoded`; return; }
   if (!F.worker) {
-    F.worker = new Worker('../ft8worker.js?v=60a3b03');
+    F.worker = new Worker('../ft8worker.js?v=22cea69');
     F.worker.onmessage = e => ft8Result(e.data);
     F.worker.onerror = e => { F.busy = false; log('FT8 worker: ' + e.message); };
   }
@@ -2423,7 +2423,7 @@ function wsprTick() {
       if (have < 100 * 12000) $('wsprst').textContent = `period ${hm(period)}: only ${(have / 12000).toFixed(0)} s of audio, not decoded`;
       else {
         if (!WS.worker) {
-          WS.worker = new Worker('../wsprworker.js?v=60a3b03');
+          WS.worker = new Worker('../wsprworker.js?v=22cea69');
           WS.worker.onmessage = e => wsprResult(e.data);
           WS.worker.onerror = e => { WS.busy = false; log('WSPR worker: ' + e.message); };
         }
