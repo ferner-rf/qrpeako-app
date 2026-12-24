@@ -2,7 +2,7 @@
 // microsecond counter. A frame can arrive late, never early, so the line that rests on the earliest frames gives the error in
 // ppm (+ = fast). Saving ('station xtal') stores it on the board; the board answers with the reference of this computer's
 // USB clock ('xtal ref'), kept here: with it the radio follows the crystal live.
-import { radio, store } from './radio.js?v=22cea69';
+import { radio, store } from './radio.js?v=77670042';
 // slope of the line above all points [t s, us] with the smallest total distance: the edge of the upper hull at the mean time
 export function topLine(p) {
   const h = []; for (const q of p) { while (h.length > 1) { const [a, b] = h.slice(-2); if ((b[0] - a[0]) * (q[1] - a[1]) >= (q[0] - a[0]) * (b[1] - a[1])) h.pop(); else break; } h.push(q); }

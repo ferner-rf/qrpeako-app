@@ -1,22 +1,22 @@
 // User interface (docs/app-concept.md): one mode choice sets everything, one main button, the board is the truth.
-import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=22cea69';
-import { txReasons, txStates } from './proto.js?v=22cea69';
-import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=22cea69';
-import { Digi, MODES, every250 } from './digi.js?v=22cea69';
-import { player, mic } from './audio.js?v=22cea69';
-import { Waterfall } from './waterfall.js?v=22cea69';
-import { country, gridLL, path, gridOf } from './geo.js?v=22cea69';
-import { Log, bandName } from './log.js?v=22cea69';
-import { Logbook, saveFile } from './logbook.js?v=22cea69';
-import { Morse, FILTERS } from './morse.js?v=22cea69';
-import { Beacon, HALF, PERIOD, toDbm } from './beacon.js?v=22cea69';
-import { Antenna } from './antenna.js?v=22cea69';
-import { Crystal } from './crystal.js?v=22cea69';
-import { last } from './clean.js?v=22cea69';
-import { WorldMap } from './map.js?v=22cea69';
-import { Scan } from './scan.js?v=22cea69';
-import { VoiceCq } from './voice.js?v=22cea69';
-import { FwUpdate, parseUf2 } from './fwupdate.js?v=22cea69';
+import { radio, store, connect, disconnect, demo, autoconnect } from './radio.js?v=77670042';
+import { txReasons, txStates } from './proto.js?v=77670042';
+import { Qso, STEPS, parse, report, freeHz, isGrid } from './qso.js?v=77670042';
+import { Digi, MODES, every250 } from './digi.js?v=77670042';
+import { player, mic } from './audio.js?v=77670042';
+import { Waterfall } from './waterfall.js?v=77670042';
+import { country, gridLL, path, gridOf } from './geo.js?v=77670042';
+import { Log, bandName } from './log.js?v=77670042';
+import { Logbook, saveFile } from './logbook.js?v=77670042';
+import { Morse, FILTERS } from './morse.js?v=77670042';
+import { Beacon, HALF, PERIOD, toDbm } from './beacon.js?v=77670042';
+import { Antenna } from './antenna.js?v=77670042';
+import { Crystal } from './crystal.js?v=77670042';
+import { last } from './clean.js?v=77670042';
+import { WorldMap, Heard, KEEP } from './map.js?v=77670042';
+import { Scan } from './scan.js?v=77670042';
+import { VoiceCq } from './voice.js?v=77670042';
+import { FwUpdate, parseUf2 } from './fwupdate.js?v=77670042';
 /* global FT8 */
 const $ = i => document.getElementById(i), all = (s, f) => document.querySelectorAll(s).forEach(f);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -47,22 +47,23 @@ const qso = new Qso({
 qso.keepCq = store.get('n-keepcq', false);
 const digi = new Digi(qso, {
   onSlot(r) {
-    if (scan.on) { r.decodes.forEach(d => { d.p = parse(d.text); }); const b = scan.take(r); if (b) heard(r.decodes.map(d => [d.p.from, d.p.grid, d.snr]), b); return; }
+    if (scan.on) { r.decodes.forEach(d => { d.p = parse(d.text); }); const b = scan.take(r); if (b) heard('FT8', r.decodes.map(d => [d.p.from, d.p.grid, d.snr]), b); return; }
     st.note = r.note;
     if (!r.note) {
       const dts = r.decodes.map(d => d.dt).sort((a, b) => a - b); st.dt = dts.length > 2 ? dts[dts.length >> 1] : st.dt;
       for (const d of r.decodes) { d.p = parse(d.text); if (d.p.grid) st.seenGrid.set(d.p.from, d.p.grid); }
-      heard(r.decodes.map(d => [d.p.from, d.p.grid, d.snr])); st.slots.unshift(r); st.slots.length = Math.min(st.slots.length, 40);
+      heard(digi.mode, r.decodes.map(d => [d.p.from, d.p.grid, d.snr])); st.slots.unshift(r); st.slots.length = Math.min(st.slots.length, 40);
     }
     qso.heard(r.decodes, r.parity); panel(); ui();
   },
   onChange() { panel(); ui(); }, onError: toast,
 });
-const ready = () => { if (FT8.stdCall6(st.call) && isGrid(st.grid.slice(0, 4))) return true; toast('Enter your call and locator first.'); show('setup'); return false; };
+const ready = () => { if (FT8.sendable(st.call) && isGrid(st.grid.slice(0, 4))) return true; toast('Enter your call and locator first.'); show('setup'); return false; };
 function prepareTx(parity) {
   Object.assign(qso, { my: st.call, grid: st.grid.slice(0, 4) });
   if (st.auto) digi.hz = freeHz(st.slots.slice(0, 3).filter(s => parity === undefined || s.parity === parity).flatMap(s => s.decodes.map(d => d.freq)), digi.m.bw + 10);
 }
+digi.effort = store.get('n-effort', 'auto');
 function callCq() { if (!allowed() || !ready()) return; const p = digi.parity(Date.now() / 1000 + digi.m.slot); prepareTx(p); qso.cq(p); panel(); ui(); }
 function answer(d, parity) {
   if (!allowed() || !ready()) return;
@@ -85,7 +86,7 @@ st.periods = [];
 const beacon = new Beacon({
   station: () => ({ call: st.call, grid: st.grid.slice(0, 4), w: watts(outLevel()) }), onError: toast, onChange: () => { if (isW()) panel(); ui(); },
   reason: () => radio.status && radio.status.txReason > 1 ? txReasons[radio.status.txReason] : '',
-  onPeriod(r) { const t = r.spots.map(d => d.dt).sort((a, b) => a - b); if (t.length > 2) st.dt = t[t.length >> 1]; r.spots.sort((a, b) => b.snr - a.snr); heard(r.spots.map(d => [d.call, d.grid, d.snr])); st.periods.unshift(r); st.periods.length = Math.min(st.periods.length, 60); beacon.free(st.periods.slice(0, 3).flatMap(p => p.spots.map(d => d.freq))); if (isW()) panel(); ui(); },
+  onPeriod(r) { const t = r.spots.map(d => d.dt).sort((a, b) => a - b); if (t.length > 2) st.dt = t[t.length >> 1]; r.spots.sort((a, b) => b.snr - a.snr); heard('WSPR', r.spots.map(d => [d.call, d.grid, d.snr])); st.periods.unshift(r); st.periods.length = Math.min(st.periods.length, 60); beacon.free(st.periods.slice(0, 3).flatMap(p => p.spots.map(d => d.freq))); if (isW()) panel(); ui(); },
 });
 beacon.share = store.get('n-wshare', 20);
 const hhmm = t => new Date(t * 1000).toISOString().slice(11, 16), dbmW = d => { const w = 10 ** (d / 10) / 1000; return w < 0.095 ? Math.round(w * 1000) + ' mW' : w < 9.5 ? +w.toFixed(1) + ' W' : Math.round(w) + ' W'; };
@@ -106,13 +107,17 @@ function wsprPanel() {
 }
 
 /* ---- map of the stations heard, and the band overview */
-const map = new WorldMap($('mapc')), mapOn = () => st.map && (digital() || isW()), hear = new Map(); st.map = false; let mapT = 0;
-function heard(L, band = st.band) { const now = Date.now(); for (const [call, grid, snr] of L) if (call) { const k = band + call, o = hear.get(k); hear.set(k, { call, band, snr, grid: grid || (o && o.grid) || st.seenGrid.get(call) || '', t: now }); } for (const [k, v] of hear) if (now - v.t > 1800e3) hear.delete(k); }
+const map = new WorldMap($('mapc')), mapOn = () => st.map && (digital() || isW()), hear = new Heard(); st.map = false; let mapT = 0, mapAt = 0;
+const heard = (mode, L, band = st.band) => hear.add(mode, band, L.map(([call, grid, snr]) => [call, grid || st.seenGrid.get(call), snr]));
 const home = () => gridLL(st.grid) || (country(st.call) || { ll: [48, 15] }).ll;
-const pins = L => L.map(({ call, grid, kind, snr }) => { const c = country(call), ll = gridLL(grid) || c && c.ll; return ll && { ll, call, name: call, grid, kind, snr }; }).filter(Boolean);
+const pins = L => L.map(({ call, grid, kind, snr, age, t }) => { const c = country(call), ll = gridLL(grid) || c && c.ll; return ll && { ll, call, name: call, grid, kind, snr, age, t }; }).filter(Boolean);
+WorldMap.flat = store.get('n-flat', true);
+function flatMap() { WorldMap.flat = !WorldMap.flat; store.set('n-flat', WorldMap.flat); toast(WorldMap.flat ? 'Flat world map.' : 'Seen from your station: direction and distance are true.'); drawMap(); book.map(); }
+$('mapp').onclick = flatMap;
 function drawMap() {
-  const on = mapOn(); $('mapc').hidden = !on; $('marks').hidden = on; document.querySelector('[data-z="2"]').hidden = !digital() && !isW(); if (!on || mapT) return;
-  mapT = requestAnimationFrame(() => { mapT = 0; map.draw(home(), pins([...hear.values()].filter(h => h.band === st.band && h.call !== st.call).map(h => { const m = log.mark(h.call, radio.wanted); return { ...h, kind: m === 'country' ? 'new' : m === 'worked' ? 'old' : '' }; }))); });
+  const on = mapOn(); $('mapc').hidden = $('mapp').hidden = !on; $('mapp').setAttribute('aria-pressed', WorldMap.flat); $('marks').hidden = on; document.querySelector('[data-z="2"]').hidden = !digital() && !isW(); if (!on || mapT) return;
+  mapT = requestAnimationFrame(() => { mapT = 0; mapAt = Date.now(); const L = hear.list(st.mode, st.band).filter(h => h.call !== st.call);
+    map.draw(home(), pins(L.map(h => { const m = log.mark(h.call, radio.wanted); return { ...h, kind: m === 'country' ? 'new' : m === 'worked' ? 'old' : '' }; })), `${st.mode}, last ${KEEP[st.mode] / 60} min: ${L.length} ${L.length === 1 ? 'station' : 'stations'}`); });
 }
 const scan = new Scan({
   store, bands: () => radio.caps.bands.map(b => b.name).filter(b => DIAL.FT8[b]), lastSlot: () => digi.lastSlot, keep: () => !!radio.link && radio.link.kind === 'usb',
@@ -238,7 +243,7 @@ function marks() {
 }
 
 /* ---- mode panel */
-const book = new Logbook(log, { where: (c, g) => where(c, g), dist: w => dist(w), toast, grid: () => st.grid, home, pins, onChange() { $('logdot').hidden = !book.remind; if ($('declist')) $('declist').dataset.k = ''; panel(); } });
+const book = new Logbook(log, { where: (c, g) => where(c, g), dist: w => dist(w), toast, grid: () => st.grid, home, pins, flat: () => flatMap(), onChange() { $('logdot').hidden = !book.remind; if ($('declist')) $('declist').dataset.k = ''; panel(); } });
 log.onAdd = () => book.added();
 const where = (call, grid) => { const me = gridLL(st.grid), c = country(call), ll = gridLL(grid) || c && c.ll, p = path(me, ll); return { name: c ? c.name : '', p, about: !gridLL(grid) }; };
 const MARK = { country: 'new country', worked: 'worked', band: 'new on this band', '': '' };
@@ -357,16 +362,17 @@ const VIEWS = {
       card('USB supply', 'Until the radio restarts', `<p id="su-cap"></p>${field('su-ovr', 'Lift the limit', '<input type="checkbox" id="su-ovr">')}<p class="dim">Only with a supply that can deliver 2.5 A. A weak port may switch off. The protection of the radio stays active.</p>`) +
       card('Frequency accuracy', R, '<div id="su-x"></div>') +
       card('Firmware', R, '<div id="su-fw"></div>') +
-      card('Display and app', D, field('su-th', 'Appearance', '<select id="su-th"><option value="">As the system</option><option value="light">Light</option><option value="dark">Dark</option></select>') + field('su-auto', 'Connect by itself', '<input type="checkbox" id="su-auto">')) +
+      card('Display and app', D, field('su-th', 'Appearance', '<select id="su-th"><option value="">As the system</option><option value="light">Light</option><option value="dark">Dark</option></select>') + field('su-eff', 'Decoding effort', '<select id="su-eff"><option value="auto">Automatic</option><option value="fast">Fast</option><option value="normal">Normal</option><option value="thorough">Thorough</option></select>') + field('su-auto', 'Connect by itself', '<input type="checkbox" id="su-auto">')) +
       card('Not moved yet', '', '<p>The calibration for the antenna check, the component tester and free sweeps are still in the previous app. Station data and log are shared.</p><a class="btn" id="old" href="classic/">Open the previous app</a>') +
       card('About', '', `<p id="su-about"></p>${radio.link ? '<button id="su-off">Disconnect</button>' : ''}<div class="maker">${document.querySelector('#maker').innerHTML}</div><p><a href="impressum.html">Legal notice and privacy</a></p>`) + '</div>';
     crystal.view($('su-x')); fwCard();
     const save = (k, v) => { st[k] = v; radio.myCall = st.call; radio.cmd(`station ${k} ${v || '-'}`, true); store.set('ft8' + k, v); panel(); };
-    $('su-call').onchange = e => { const v = e.target.value = e.target.value.trim().toUpperCase(); if (v && !FT8.stdCall6(v)) toast('FT8 needs a standard call such as OE3XYZ.'); save('call', v); };
+    $('su-call').onchange = e => { const v = e.target.value = e.target.value.trim().toUpperCase(); if (v && !FT8.sendable(v)) toast('FT8 needs a standard call such as OE3XYZ or OE3XYZ/P.'); save('call', v); };
     $('su-grid').onchange = e => { const v = e.target.value.trim(), g = e.target.value = v.slice(0, 4).toUpperCase() + v.slice(4).toLowerCase(); if (g && !gridLL(g)) return toast('A locator looks like JN88 or JN88ee.'); save('grid', g); };
     if ($('su-pos')) $('su-pos').onclick = () => navigator.geolocation.getCurrentPosition(p => { const e = $('su-grid'); if (!e) return; e.value = gridOf(p.coords.latitude, p.coords.longitude); e.onchange({ target: e }); toast(`Locator ${e.value}.`); },
       e => toast(e.code === 1 ? 'The position is not allowed for this page.' : 'No position found. Under the open sky it works also without a network.'), { enableHighAccuracy: true, timeout: 60000, maximumAge: 300000 });
     $('su-th').value = theme; $('su-th').onchange = e => { store.set('theme', e.target.value); applyTheme(); };
+    $('su-eff').value = digi.effort; $('su-eff').onchange = e => { digi.effort = e.target.value; store.set('n-effort', digi.effort); };
     $('su-auto').checked = store.get('autoconn', true); $('su-auto').onchange = e => store.set('autoconn', e.target.checked);
     const s = radio.status; $('su-cap').textContent = s ? `The connected supply allows up to ${W(watts(s.levelCap ?? 1))}.` : 'Shown when the radio is connected.'; $('su-ovr').checked = !!(s && s.supplyOverride); $('su-ovr').onchange = e => radio.cmd(`tx supply override ${e.target.checked ? 'on' : 'off'}`);
     $('su-about').textContent = radio.link ? `${radio.name}, board revision 0.${radio.caps.board}${radio.caps.old ? ', older firmware' : ''}.` : 'No radio connected.';
@@ -452,7 +458,7 @@ document.addEventListener('click', e => {
   const btn = e.target.closest('button'); if (e.detail && btn) btn.blur(); if (!e.target.closest('.pop,#volb,#pwrb,#band')) all('.pop', x => { x.hidden = true; });
 });
 let drag = null; const S = $('stage'), ftz = () => (digital() || isW()) && st.zoom, at = e => { const r = S.getBoundingClientRect(); return wf.a + (e.clientX - r.left) / r.width * (wf.z - wf.a); };
-S.onpointerdown = e => { if (mapOn()) { if (!e.target.closest('button')) { const r = S.getBoundingClientRect(), h = map.hit(e.clientX - r.left, e.clientY - r.top); if (h) { const w = where(h.call, h.grid); toast([h.call, w.name, dist(w), w.p ? w.p.deg + '°' : '', report(h.snr) + ' dB'].filter(Boolean).join(', ')); } else { map.world = !map.world; drawMap(); } } return; } if (e.target.closest('button') || !radio.link) return; drag = { x: e.clientX, f: radio.wanted, moved: false }; S.setPointerCapture(e.pointerId); };
+S.onpointerdown = e => { if (mapOn()) { if (!e.target.closest('button')) { const r = S.getBoundingClientRect(), h = map.hit(e.clientX - r.left, e.clientY - r.top); if (h) { const w = where(h.call, h.grid); toast([h.call, w.name, dist(w), w.p ? w.p.deg + '°' : '', report(h.snr) + ' dB', (m => m ? `${m} min ago` : '')(Math.round((Date.now() - h.t) / 60000))].filter(Boolean).join(', ')); } else { map.world = !map.world; drawMap(); } } return; } if (e.target.closest('button') || !radio.link) return; drag = { x: e.clientX, f: radio.wanted, moved: false }; S.setPointerCapture(e.pointerId); };
 S.onpointermove = e => { if (!drag || ftz()) return; const d = e.clientX - drag.x; if (Math.abs(d) > 6) drag.moved = true; if (drag.moved && !busy()) tune(Math.round((drag.f + (st.zoom ? -1 : 1) * d * (wf.z - wf.a) / S.clientWidth) / (isCw() ? 10 : 100)) * (isCw() ? 10 : 100)); };
 S.onpointerup = e => {
   if (drag && !drag.moved) { if (ftz()) { if (busy()) toast('Stop first, then choose another TX frequency.'); else if (isW()) { beacon.auto = false; beacon.hz = Math.round(Math.max(1410, Math.min(1590, at(e) - radio.wanted))); panel(); } else { st.auto = false; digi.hz = Math.round(Math.max(200, Math.min(2800, at(e) - radio.wanted))); panel(); } } else if (isCw()) tune(wf.peak(at(e), 6 * (wf.z - wf.a) / S.clientWidth + 100), true); else tune(Math.round((at(e) + (digital() || isW() ? 0 : sideband() === 'lsb' ? 1400 : sideband() === 'usb' ? -1400 : 0)) / 100) * 100); }
@@ -469,7 +475,7 @@ addEventListener('keyup', e => { if (e.code === 'Space') { if (e.target === G) e
 addEventListener('blur', release); addEventListener('pagehide', () => { if (busy() && !foreign()) stopAll(); }); document.addEventListener('visibilitychange', () => { if (document.hidden) hush(); wake(); });
 // a phone must not sleep during a contact: the page and its keepalive would stop
 let lock = null; async function wake() { if (!navigator.wakeLock || wake.b) return; wake.b = true; try { if ((qso.on || beacon.sending) && !lock && !document.hidden) { lock = await navigator.wakeLock.request('screen'); lock.onrelease = () => { lock = null; }; } else if (!qso.on && !beacon.sending && lock) await lock.release(); } catch (e) { lock = null; } wake.b = false; }
-setInterval(() => { ui(); wake(); if ($('ml')) $('ml').style.width = mic.level() * 100 + '%'; }, 250);
+setInterval(() => { ui(); wake(); if (mapOn() && Date.now() - mapAt > 5000) drawMap(); if ($('ml')) $('ml').style.width = mic.level() * 100 + '%'; }, 250);
 
 /* ---- start */
 Object.assign(st, { call: store.get('ft8call', ''), grid: store.get('ft8grid', ''), setAt: 0 }); player.volume = store.get('n-vol', 1); $('vol').value = player.volume; player.sink = store.get('n-out', ''); mic.deviceId = store.get('n-in', ''); mic.gain = store.get('n-mic', 1);

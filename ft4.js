@@ -394,6 +394,7 @@ function decode(audio, opt = {}) {
   const fmin = opt.fmin || 150, fmax = opt.fmax || 3100, hashes = opt.hashes || null, passes = opt.passes || X.passes, stall = opt.stall || X.stall;
   const t0 = Date.now(), work = Float32Array.from(audio.subarray(0, Math.min(audio.length, NBIG))), found = new Map(), mem = opt.memory || null;
   const mine = opt.my ? assume(`${opt.my} K1ABC FN42`, true) : null;
+  const late = (spare = 0) => Date.now() - t0 > (opt.budgetMs || Infinity) - spare;     // opt.budgetMs: stop there with what is found, a TX must not wait
   let ncand = 0, failed = [], tried = [], fresh = [];
   if (mem) { mem.my = opt.my || ''; mem.mine = mine; mem.start(opt.slot); }
   const take = d => { if (d && !found.has(d.text)) { found.set(d.text, d); fresh.push(d); } };
@@ -405,7 +406,8 @@ function decode(audio, opt = {}) {
     const spec = { re, im, len: work.length }, near = f => fresh.some(d => Math.abs(d.freq - f) < 150);
     tried = tried.filter(t => !near(t.f0)); failed = failed.filter(f => !near(f.freq));
     fresh = [];
-    for (const c of cands) {
+    for (const c of cands) {                                            // strongest first
+      if (late()) break;
       if (tried.some(t => Math.abs(t.f0 - c.f0) < 0.1 && t.frame === c.frame)) continue;
       ncand++;
       const d = decodeCandidate(spec, c, hashes, stall, mine, opt.peaks || X.peaks);
@@ -414,11 +416,13 @@ function decode(audio, opt = {}) {
     }
     if (mem && (!fresh.length || pass === passes - 1)) for (const f of failed) {
       if (f.asked) continue;
+      if (late()) break;
       f.asked = true;
       const d = FT8.remembered(f, mem, stall);
       if (d) { const r = finish(spec, f.bb, { i0: f.i0, dfo: f.dfo, s: f.sync }, f.all, d, hashes); if (r) { f.done = true; take(r); } }
     }
     if (!fresh.length) break;
+    if (late(400)) break;                                               // a pass costs a search and a long FFT before its first candidate
     for (const d of fresh) subtract(work, d);
   }
   if (mem) {

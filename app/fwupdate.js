@@ -1,7 +1,7 @@
 // Firmware update of the radio (docs/usb-protocol.md "Firmware update"): reads the UF2 file, sends it into the partition
 // that is not running and waits until the new firmware has confirmed itself. The board decides; every failure before
 // that leaves the old firmware running.
-import { T_FW_DATA } from './proto.js?v=22cea69';
+import { T_FW_DATA } from './proto.js?v=77670042';
 const CHUNK = 512, SECTOR = 4096, FAMILY = 0xe48bff59, XIP = 0x10000000;
 
 // { image, version, board }: board from the image text (undefined if it is not readable, e.g. encrypted)

@@ -1,7 +1,7 @@
 // Recorded CQ call for voice: record once, send it with pauses to listen. Talking or tuning ends the repetition.
-import { radio } from './radio.js?v=22cea69';
-import { mic } from './audio.js?v=22cea69';
-import { T_AUDIO_TX } from './proto.js?v=22cea69';
+import { radio } from './radio.js?v=77670042';
+import { mic } from './audio.js?v=77670042';
+import { T_AUDIO_TX } from './proto.js?v=77670042';
 const RATE = 12000, MAX = 15 * RATE, PAD = 2400;       // 0.2 s of silence before and after: the board drops what arrives before its modulator runs
 export const pack = s => { const u = new Uint8Array(s.buffer, s.byteOffset, s.byteLength); let t = ''; for (let i = 0; i < u.length; i += 8192) t += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(t); };
 export const unpack = t => { const b = atob(t), u = new Uint8Array(b.length & ~1); for (let i = 0; i < u.length; i++) u[i] = b.charCodeAt(i); return new Int16Array(u.buffer); };

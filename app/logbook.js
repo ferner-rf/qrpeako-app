@@ -1,7 +1,7 @@
 // The Log section: contacts, search, summit / park activation, copy to a file and back.
-import { adif, parseAdif, bandName, refsIn, progOf, count, PROGS } from './log.js?v=22cea69';
-import { country } from './geo.js?v=22cea69';
-import { WorldMap } from './map.js?v=22cea69';
+import { adif, parseAdif, bandName, refsIn, progOf, count, PROGS } from './log.js?v=77670042';
+import { country } from './geo.js?v=77670042';
+import { WorldMap } from './map.js?v=77670042';
 const $ = i => document.getElementById(i), esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), num = (n, a, b) => `${n} ${n === 1 ? a : b}`;
 export function saveFile(name, data, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }
 
@@ -11,12 +11,12 @@ export class Logbook {
   get remind() { return this.log.unsaved() >= 10; }
   added() { if (navigator.storage && navigator.storage.persist && !this.asked) { this.asked = true; navigator.storage.persist().catch(() => {}); } this.cb.onChange(); }     // asks the browser not to clear the log when space runs out
   view(el) {
-    el.innerHTML = `<div class="row"><h1>Log</h1><span id="lsum" class="dim"></span><input id="find" placeholder="Search" aria-label="Search the log"><button id="undo" hidden></button><button id="lmapb" aria-pressed="false">Map</button><button id="limp">Import</button><button id="adif">Save a copy</button><input type="file" id="lfile" accept=".adi,.adif,text/plain" hidden></div>
+    el.innerHTML = `<div class="row"><h1>Log</h1><span id="lsum" class="dim"></span><input id="find" placeholder="Search" aria-label="Search the log"><button id="undo" hidden></button><button id="lmapb" aria-pressed="false">Map</button><button id="lmapp" data-flat hidden>Flat map</button><button id="limp">Import</button><button id="adif">Save a copy</button><input type="file" id="lfile" accept=".adi,.adif,text/plain" hidden></div>
 <p id="lwarn" class="note" role="status" hidden></p><div class="card" id="lmapc" style="margin-bottom:12px" hidden><canvas id="lmap" aria-label="Map of the stations in the log"></canvas></div><div class="card" id="act"></div><div class="card" style="margin-top:12px"><table><thead><tr><th>UTC</th><th>Station</th><th>Band</th><th class="hidep">Sent / received</th><th></th></tr></thead><tbody id="lrows"></tbody></table></div>`;
     $('find').value = this.find; $('find').oninput = e => { this.find = e.target.value; this.draw(); };
     $('undo').onclick = () => { const u = this.undo; this.undo = null; u.run(); this.log.save(); this.draw(); this.cb.onChange(); };
     $('adif').onclick = () => { this.log.load(); if (!this.log.qsos.length) return this.cb.toast('The log is empty.'); saveFile(`qrpeako_${this.log.today()}.adi`, adif(this.log.qsos), 'text/plain'); this.log.copied(); this.draw(); this.cb.onChange(); };
-    $('lmapb').onclick = () => { this.showMap = !this.showMap; this.map(); }; $('lmap').onclick = e => { const r = e.target.getBoundingClientRect(), h = this.wm.hit(e.clientX - r.left, e.clientY - r.top); if (h) { this.find = $('find').value = h.call; this.draw(); } else { this.wm.world = !this.wm.world; this.map(); } }; this.wm = new WorldMap($('lmap'));
+    $('lmapp').onclick = () => this.cb.flat(); $('lmapb').onclick = () => { this.showMap = !this.showMap; this.map(); }; $('lmap').onclick = e => { const r = e.target.getBoundingClientRect(), h = this.wm.hit(e.clientX - r.left, e.clientY - r.top); if (h) { this.find = $('find').value = h.call; this.draw(); } else { this.wm.world = !this.wm.world; this.map(); } }; this.wm = new WorldMap($('lmap'));
     $('limp').onclick = () => $('lfile').click();
     $('lfile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) this.import(new Uint8Array(await f.arrayBuffer())); };
     $('lrows').onclick = e => { const t = e.target.dataset.del; if (!t) return; const q = this.log.qsos.find(x => x.t === t && x.call === e.target.dataset.call); this.log.remove(q); this.undo = { name: 'Undo delete', run: () => { this.log.load(); this.log.qsos.push(q); this.log.qsos.sort((a, b) => a.t < b.t ? -1 : 1); } }; this.draw(); this.cb.onChange(); };
@@ -40,7 +40,7 @@ export class Logbook {
     this.hits = F; this.map(); this.drawAct();
   }
   // the contacts of the present search on the map
-  map() { if (!$('lmap')) return; $('lmapc').hidden = !this.showMap; $('lmapb').setAttribute('aria-pressed', !!this.showMap); if (!this.showMap) return; const by = new Map(); for (const q of this.hits) if (!by.has(q.call) || q.grid) by.set(q.call, { call: q.call, grid: q.grid, kind: '' }); this.wm.draw(this.cb.home(), this.cb.pins([...by.values()].slice(0, 3000))); }
+  map() { if (!$('lmap')) return; $('lmapc').hidden = $('lmapp').hidden = !this.showMap; $('lmapp').setAttribute('aria-pressed', WorldMap.flat); $('lmapb').setAttribute('aria-pressed', !!this.showMap); if (!this.showMap) return; const by = new Map(); for (const q of this.hits) if (!by.has(q.call) || q.grid) by.set(q.call, { call: q.call, grid: q.grid, kind: '' }); this.wm.draw(this.cb.home(), this.cb.pins([...by.values()].slice(0, 3000))); }
   // progress per programme, e.g. 'SOTA 3 of 4'
   progress() { const a = this.log.act(); return [...new Set(this.log.refs.map(progOf))].map(p => ({ p, n: count(a, p), need: PROGS[p].need })); }
   drawAct() {

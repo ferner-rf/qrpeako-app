@@ -149,22 +149,24 @@ function cqToken(tokens) {            // "CQ", "CQ DX", "CQ 123": [c28, tokens u
   }
   return [2, 1];
 }
-function packCallR(tok) {             // call with an optional /R: [c28, r1]
-  const r = tok.endsWith('/R'), c = packCall(r ? tok.slice(0, -2) : tok);
-  return c === null ? null : [c, r ? 1 : 0];
+function packCallR(tok) {             // call with an optional /R or /P: [c28, r1, message type: 1, 2, 0 = no suffix]
+  const type = tok.endsWith('/R') ? 1 : tok.endsWith('/P') ? 2 : 0, c = packCall(type ? tok.slice(0, -2) : tok);
+  return c === null ? null : [c, type ? 1 : 0, type];
 }
+const sendable = call => packCallR(call) !== null;   // a call the standard messages carry (with /P or /R)
 // returns { bits: Uint8Array(77), type } or null if the text cannot be sent
 function pack77(text) {
   const msg = text.toUpperCase().trim().replace(/\s+/g, ' ');
   const t = msg.split(' ');
-  // type 1: c28 r1 c28 r1 R1 g15
+  // type 1: c28 r1 c28 r1 R1 g15, r1 = /R; type 2: the same with r1 = /P
   let a = null, used = 0;
   const cq = cqToken(t);
-  if (cq) { a = [cq[0], 0]; used = cq[1]; }
-  else if (t[0] === 'DE' || t[0] === 'QRZ') { a = [t[0] === 'DE' ? 0 : 1, 0]; used = 1; }
+  if (cq) { a = [cq[0], 0, 0]; used = cq[1]; }
+  else if (t[0] === 'DE' || t[0] === 'QRZ') { a = [t[0] === 'DE' ? 0 : 1, 0, 0]; used = 1; }
   else { a = packCallR(t[0]); used = 1; }
   const b = a && t[used] ? packCallR(t[used]) : null;
-  if (a && b) {
+  if (a && b && !(a[2] && b[2] && a[2] !== b[2])) {       // /R and /P in one message: not possible
+    const i3 = a[2] || b[2] || 1;
     let rest = t.slice(used + 1), ack = 0;
     if (rest[0] === 'R' && rest.length === 2 && isGrid4(rest[1])) { ack = 1; rest = [rest[1]]; }
     else if (rest.length === 1 && /^R[+-][0-9]{2}$/.test(rest[0])) { ack = 1; rest = [rest[0].slice(1)]; }
@@ -173,8 +175,8 @@ function pack77(text) {
       const bits = new Uint8Array(77);
       let p = putBits(bits, 0, a[0], 28); p = putBits(bits, p, a[1], 1);
       p = putBits(bits, p, b[0], 28); p = putBits(bits, p, b[1], 1);
-      p = putBits(bits, p, ack, 1); p = putBits(bits, p, g, 15); putBits(bits, p, 1, 3);
-      return { bits, type: '1' };
+      p = putBits(bits, p, ack, 1); p = putBits(bits, p, g, 15); putBits(bits, p, i3, 3);
+      return { bits, type: String(i3) };
     }
   }
   // type 0.0: free text
@@ -658,7 +660,7 @@ function agreement(llr, bits, known) {
 // bits that can be assumed: "CQ <call> <grid>", and "<my call> <call> ..." (someone answers me)
 function assume(text, answer) {
   const m = pack77(text), k = new Int8Array(174);
-  if (!m || m.type !== '1') return null;
+  if (!m || m.type === '0.0') return null;
   for (let i = 0; i < 77; i++) if (i < 29 || i === 57 || (i === 58 && !answer) || i >= 74) k[i] = m.bits[i] ? -1 : 1;
   return k;
 }
@@ -883,6 +885,7 @@ function subtract(audio, d) {
 function decode(audio, opt = {}) {
   const fmin = opt.fmin || 150, fmax = opt.fmax || 3100, hashes = opt.hashes || null, passes = opt.passes || X.passes;
   const t0 = Date.now(), work = Float32Array.from(audio), found = new Map(), mem = opt.memory || null;
+  const late = (spare = 0) => Date.now() - t0 > (opt.budgetMs || Infinity) - spare;     // opt.budgetMs: stop there with what is found, a TX must not wait
   const mode = { metrics: opt.metrics || METRICS, osd: opt.metrics ? opt.metrics.map((_, i) => i) : OSD_METRICS, peaks: opt.peaks || X.peaks };
   let ncand = 0;
   const mine = opt.my ? assume(`${opt.my} K1ABC FN42`, true) : null;
@@ -898,7 +901,8 @@ function decode(audio, opt = {}) {
     const spec = { re, im, len: Math.min(work.length, NBIG) };
     if (X.skip) { const near = f => fresh.some(d => Math.abs(d.freq - f) < 60); tried = tried.filter(t => !near(t.f0)); failed = failed.filter(f => !near(f.freq)); } else { tried = []; failed = []; }
     fresh = [];
-    for (const c of cands) {
+    for (const c of cands) {                                            // strongest first
+      if (late()) break;
       if (tried.some(t => Math.abs(t.f0 - c.f0) < 0.1 && t.frame === c.frame)) continue;
       ncand++;
       const d = decodeCandidate(spec, c, hashes, opt.stall || X.stall, mine, mode);
@@ -908,11 +912,13 @@ function decode(audio, opt = {}) {
     // nothing new without help, or the last pass: the memory
     if (mem && (!fresh.length || pass === passes - 1)) for (const f of failed) {
       if (f.asked) continue;
+      if (late()) break;
       f.asked = true;
       const d = remembered(f, mem, opt.stall || X.stall);
       if (d) { const r = finish(spec, f.bb, { i0: f.i0, dfo: f.dfo, s: f.sync }, f.a, d, f.llrs, hashes); if (r) { f.done = true; take(r); } }
     }
     if (!fresh.length) break;
+    if (late(400)) break;                                               // a pass costs a search and a long FFT before its first candidate
     for (const d of fresh) subtract(work, d);
   }
   if (mem) {
@@ -924,7 +930,7 @@ function decode(audio, opt = {}) {
   return out;
 }
 
-const FT8 = { pack77, unpack77, crc14, encode174, symbols, synth, encode, hashCall, HashBook, Memory, remembered, assume, assumed, agreement, sureOf, crcOk, helpedOk, stdCall6,
+const FT8 = { pack77, unpack77, crc14, encode174, symbols, synth, encode, hashCall, HashBook, Memory, remembered, assume, assumed, agreement, sureOf, crcOk, helpedOk, stdCall6, sendable,
               decode, ldpcDecode: ldpcDecodeFast, osdDecode, fft, setMetrics: (m, o) => { METRICS = m; OSD_METRICS = o; }, softBits, X,
               COSTAS, GRAY, COLS, GEN_BITS: genBits, NSYM, FS, NSPS, TONE_HZ };
 if (typeof module !== 'undefined' && module.exports) module.exports = FT8; else root.FT8 = FT8;

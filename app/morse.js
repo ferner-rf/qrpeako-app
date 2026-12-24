@@ -1,6 +1,6 @@
 // CW mode: the decoded text, the station we work, and text to the board's keyer ('cw send <wpm> <text>': the board keys
 // itself, appends while it sends, ends 0.6 s after the text). The next message of a contact is on the main button.
-import { radio } from './radio.js?v=22cea69';
+import { radio } from './radio.js?v=77670042';
 /* global CW */
 export const FILTERS = { 500: 500, 250: 250 };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);

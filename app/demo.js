@@ -1,6 +1,6 @@
 // Simulated board: the same frames as the real one (docs/usb-protocol.md), nine bands, telemetry of STATUS version 6 and
 // stations that answer in FT8 / FT4, so that a whole contact can be tried without a radio. Nothing is transmitted.
-import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT, T_FW_DATA, T_FW_ACK } from './proto.js?v=22cea69';
+import { T_CMD, T_SPECTRUM, T_STATUS, T_AUDIO, T_TEXT, T_FW_DATA, T_FW_ACK } from './proto.js?v=77670042';
 /* global FT8, FT4, CW, WSPR */
 function loPlan(wanted, cur, forceRef = 0) {   // firmware/src/clocks/lo_plan.c rule, 25 MHz crystal
   const X = 25e6, lo = 3000, hi = 38000, centre = (lo + hi) / 2;
